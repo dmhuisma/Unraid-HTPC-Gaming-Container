@@ -1,0 +1,70 @@
+name: htpc-container
+
+services:
+  htpc:
+    container_name: htpc
+    build:
+      context: .
+      args:
+        FEDORA_VERSION: "44"
+    image: htpc-kde-bigscreen:fedora44
+    runtime: nvidia-legacy
+    privileged: true
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    shm_size: ${SHM_SIZE:-8gb}
+    tty: true
+    stdin_open: true
+
+    environment:
+      HTPC_PASSWORD: ${HTPC_PASSWORD:-htpc}
+      SESSION: ${SESSION:-bigscreen}
+      STEAM_PRELOAD: ${STEAM_PRELOAD:-true}
+      PREFLIGHT_STRICT: ${PREFLIGHT_STRICT:-true}
+      PRIMARY_DISPLAY: ${PRIMARY_DISPLAY:-}
+      PUID: ${PUID:-99}
+      PGID: ${PGID:-100}
+      TZ: ${TZ:-America/New_York}
+      LANG: ${LANG:-en_US.UTF-8}
+      LANGUAGE: ${LANGUAGE:-en_US:en}
+      LC_ALL: ${LC_ALL:-en_US.UTF-8}
+      KEYBOARD_LAYOUT: ${KEYBOARD_LAYOUT:-us}
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-GPU-79a21967-a7ad-e891-441e-70842dce4c75}
+      HTPC_GPU_UUID: ${NVIDIA_VISIBLE_DEVICES:-GPU-79a21967-a7ad-e891-441e-70842dce4c75}
+      NVIDIA_DRIVER_CAPABILITIES: all
+      KWIN_DRM_DEVICES: /dev/dri/nvidia-card
+      KWIN_RENDER_DEVICE: /dev/dri/nvidia-render
+      AUDIO_PCI_ID: ${AUDIO_PCI_ID:-0000:01:00.1}
+      AUDIO_SINK: ${AUDIO_SINK:-}
+
+    devices:
+      - source: ${DRM_CARD_PATH:-/dev/dri/by-path/pci-0000:01:00.0-card}
+        target: /dev/dri/nvidia-card
+        permissions: rwm
+      - source: ${DRM_RENDER_PATH:-/dev/dri/by-path/pci-0000:01:00.0-render}
+        target: /dev/dri/nvidia-render
+        permissions: rwm
+
+    volumes:
+      - ${HOME_PATH:-./data/home}:/home/htpc
+      - ${GAMES_PATH:-./data/games}:/mnt/games
+      - /dev/input:/dev/input
+      - /dev/bus/usb:/dev/bus/usb
+      - /dev/snd:/dev/snd
+      - /dev:/run/host-dev:ro
+      - /run/udev:/run/udev:ro
+      - ${XBOX_DATA_PATH:-./data/xbox}:/var/lib/xow
+      - /etc/localtime:/etc/localtime:ro
+
+    tmpfs:
+      - /run/user:rw,nosuid,nodev,mode=0755,size=64m
+
+    ulimits:
+      rtprio: 95
+      memlock: -1
+      nofile:
+        soft: 524288
+        hard: 524288

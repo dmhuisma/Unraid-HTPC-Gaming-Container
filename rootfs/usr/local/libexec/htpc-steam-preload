@@ -1,0 +1,45 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+source /run/htpc/runtime.env
+
+if [[ $SESSION == plasma ]]; then
+    exec steam -silent
+fi
+
+# Steam's -silent option forces its desktop UI even when -gamepadui is also
+# requested. Start the Gamepad UI normally, then keep its startup windows
+# minimized until Steam reports that the Big Picture window is ready.
+steam_ui_log=/home/htpc/.local/share/Steam/logs/steamui_html.txt
+log_offset=0
+if [[ -f $steam_ui_log ]]; then
+    log_offset=$(stat -c '%s' "$steam_ui_log" 2>/dev/null || printf '0')
+fi
+
+steam -gamepadui &
+
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+    kdotool --quiet search steam windowminimize %@ >/dev/null 2>&1 || true
+
+    if [[ -f $steam_ui_log ]]; then
+        current_size=$(stat -c '%s' "$steam_ui_log" 2>/dev/null || printf '0')
+        if (( current_size < log_offset )); then
+            log_offset=0
+        fi
+        if tail -c "+$((log_offset + 1))" "$steam_ui_log" 2>/dev/null \
+            | grep -q 'ensure gamepadui window exists'; then
+            # Catch any final window created immediately after the readiness
+            # message, then stop so later Steam dialogs behave normally.
+            for _ in {1..8}; do
+                kdotool --quiet search steam windowminimize %@ >/dev/null 2>&1 || true
+                sleep 0.25
+            done
+            exit 0
+        fi
+    fi
+
+    sleep 0.25
+done
+
+exit 0

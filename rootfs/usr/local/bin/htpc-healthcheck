@@ -1,0 +1,55 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+source /run/htpc/runtime.env 2>/dev/null || {
+    printf 'runtime configuration is unavailable\n' >&2
+    exit 1
+}
+
+export XDG_RUNTIME_DIR="/run/user/${PUID}"
+drm_card=${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}
+failed=0
+
+check_process() {
+    local process=$1
+    if ! pgrep --uid "$PUID" --exact "$process" >/dev/null; then
+        printf '%s is not running\n' "$process" >&2
+        failed=1
+    fi
+}
+
+check_process kwin_wayland
+check_process plasmashell
+check_process pipewire
+check_process wireplumber
+
+if [[ ! -S ${XDG_RUNTIME_DIR}/wayland-0 ]]; then
+    printf 'Wayland socket is unavailable\n' >&2
+    failed=1
+fi
+kwin_pid=$(pgrep --uid "$PUID" --exact kwin_wayland | head -n1)
+if [[ -n $kwin_pid ]] \
+    && ! find "/proc/${kwin_pid}/fd" -maxdepth 1 -lname "$drm_card" -print -quit 2>/dev/null | grep -q .; then
+    printf "KWin has not opened the physical DRM card %s\n" "$drm_card" >&2
+    failed=1
+fi
+
+if [[ -S ${XDG_RUNTIME_DIR}/wayland-0 ]]; then
+    wayland_info=$(timeout 5 runuser -u htpc -- env \
+        XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" WAYLAND_DISPLAY=wayland-0 \
+        wayland-info 2>/dev/null || true)
+    if ! grep -Fq "interface: 'wl_output'" <<<"$wayland_info"; then
+        printf "KWin has not advertised a physical Wayland output\n" >&2
+        failed=1
+    fi
+fi
+
+
+if ! nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null \
+    | grep -Fxq "${HTPC_GPU_UUID:-${NVIDIA_VISIBLE_DEVICES:-}}"; then
+    printf 'requested NVIDIA GPU is unavailable\n' >&2
+    failed=1
+fi
+
+exit "$failed"
+

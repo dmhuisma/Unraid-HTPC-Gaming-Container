@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if [[ ${EUID} -ne 0 ]]; then
+    exec sudo "$0" "$@"
+fi
+
+if ! pgrep -x xow >/dev/null; then
+    printf 'The Xbox Wireless Adapter driver is not running. Run xbox-wireless-setup first.\n' >&2
+    exit 1
+fi
+
+pkill -USR1 -x xow
+printf 'Xbox Wireless Adapter pairing mode enabled. Hold the controller pairing button now.\n'

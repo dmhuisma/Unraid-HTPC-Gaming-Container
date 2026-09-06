@@ -1,0 +1,170 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+failures=0
+
+pass() {
+    printf '[preflight] OK: %s\n' "$*"
+}
+
+warn() {
+    printf '[preflight] WARN: %s\n' "$*" >&2
+}
+
+fail() {
+    printf '[preflight] ERROR: %s\n' "$*" >&2
+    failures=$((failures + 1))
+}
+
+drm_card=${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}
+gpu_uuid=${HTPC_GPU_UUID:-${NVIDIA_VISIBLE_DEVICES:-}}
+primary_display=${PRIMARY_DISPLAY:-}
+
+if [[ -c $drm_card ]]; then
+    pass "DRM card is available at ${drm_card}"
+else
+    fail "${drm_card} is not a character device; check DRM_CARD_PATH"
+fi
+
+if [[ -r /sys/module/nvidia_drm/parameters/modeset ]] \
+    && [[ $(< /sys/module/nvidia_drm/parameters/modeset) == Y ]]; then
+    pass "nvidia_drm modesetting is enabled"
+else
+    fail "nvidia_drm modesetting is not enabled on the host"
+fi
+
+if [[ -c /dev/nvidia-modeset ]]; then
+    pass "NVIDIA modeset device is available"
+    modeset_device_ready=true
+else
+    fail "/dev/nvidia-modeset is missing; run 'nvidia-modprobe -m' on the host after loading the NVIDIA driver"
+    modeset_device_ready=false
+fi
+
+if command -v nvidia-smi >/dev/null \
+    && nvidia-smi --query-gpu=uuid --format=csv,noheader | grep -Fxq "$gpu_uuid"; then
+    pass "NVIDIA runtime exposed ${gpu_uuid}"
+else
+    fail "NVIDIA runtime did not expose requested GPU ${gpu_uuid:-<unset>}"
+fi
+ldconfig_cache=$(ldconfig -p 2>/dev/null || true)
+if grep -Fq "libGLX_nvidia.so.0 (libc6,x86-64)" <<<"$ldconfig_cache"; then
+    pass "NVIDIA native graphics libraries are injected"
+else
+    fail "NVIDIA native graphics libraries are missing; verify the graphics/display runtime capabilities"
+fi
+
+if grep -Fq "libGLX_nvidia.so.0 (libc6)" <<<"$ldconfig_cache"; then
+    pass "NVIDIA 32-bit compatibility libraries are injected"
+else
+    fail "NVIDIA compat32 libraries are missing; force NVIDIA Container Toolkit legacy mode (JIT-CDI does not inject them on this host)"
+fi
+
+nvidia_icd=/etc/vulkan/icd.d/nvidia_icd.json
+vulkan_log=/run/htpc/vulkan-preflight.log
+install -d -m 0700 /run/htpc/vulkan-runtime
+if [[ $modeset_device_ready != true ]]; then
+    warn "skipping the NVIDIA Vulkan probe until /dev/nvidia-modeset is available"
+elif [[ -r $nvidia_icd ]] && timeout 15 env XDG_RUNTIME_DIR=/run/htpc/vulkan-runtime VK_DRIVER_FILES="$nvidia_icd" vulkaninfo --summary >"$vulkan_log" 2>&1; then
+    pass "NVIDIA Vulkan ICD creates an instance"
+else
+    fail "NVIDIA Vulkan ICD failed; inspect ${vulkan_log} and verify that the injected user-space driver matches the host kernel driver"
+fi
+
+
+find_sysfs_drm_card() {
+    local major_hex minor_hex major minor dev_file
+    read -r major_hex minor_hex < <(stat -c '%t %T' "$drm_card")
+    major=$((16#$major_hex))
+    minor=$((16#$minor_hex))
+    for dev_file in /sys/class/drm/card[0-9]*/dev; do
+        [[ -r $dev_file ]] || continue
+        if [[ $(< "$dev_file") == "${major}:${minor}" ]]; then
+            basename "$(dirname "$dev_file")"
+            return 0
+        fi
+    done
+    return 1
+}
+
+sysfs_card=$(find_sysfs_drm_card || true)
+if [[ -n $sysfs_card ]]; then
+    mapfile -t connected_outputs < <(
+        for status_file in /sys/class/drm/"${sysfs_card}"-*/status; do
+            [[ -r $status_file ]] || continue
+            [[ $(< "$status_file") == connected ]] && basename "$(dirname "$status_file")"
+        done
+    )
+    if ((${#connected_outputs[@]})); then
+        pass "connected display: ${connected_outputs[*]}"
+    else
+        fail "no connected display was found on ${sysfs_card}; power on the TV and verify its HDMI cable"
+    fi
+else
+    fail "could not match ${drm_card} to a host DRM sysfs device"
+fi
+if [[ -z $primary_display ]]; then
+    pass "primary display is unset; KWin will select automatically"
+elif [[ ! $primary_display =~ ^[A-Za-z0-9_-]+$ ]]; then
+    fail "PRIMARY_DISPLAY must be empty or a connector name such as HDMI-A-1"
+elif [[ -r /sys/class/drm/${sysfs_card}-${primary_display}/status ]] \
+    && [[ $(< "/sys/class/drm/${sysfs_card}-${primary_display}/status") == connected ]]; then
+    pass "requested primary display ${primary_display} is connected"
+else
+    fail "requested primary display ${primary_display} is not connected on ${sysfs_card:-the selected DRM card}"
+fi
+
+
+shopt -s nullglob
+audio_controls=(/dev/snd/controlC*)
+audio_pcm=(/dev/snd/pcmC*)
+if ((${#audio_controls[@]} && ${#audio_pcm[@]})); then
+    pass "ALSA control and PCM devices are available"
+else
+    warn "No sound device is available; connect a USB audio device for sound. Startup can continue."
+fi
+
+if runuser -u htpc -- test -r "$drm_card" && runuser -u htpc -- test -w "$drm_card"; then
+    pass "desktop user can open the DRM card"
+else
+    fail "desktop user lacks read/write access to ${drm_card}"
+fi
+
+if [[ -c /run/host-dev/uinput || -c /dev/uinput ]]; then
+    pass "uinput is available for Steam Input and Xbox Wireless"
+else
+    fail "uinput is absent; run scripts/setup-controller-host.sh on the host"
+fi
+
+if [[ -d /dev/bus/usb ]]; then
+    pass "USB bus is exposed for the Xbox Wireless Adapter"
+else
+    fail "/dev/bus/usb is not mounted into the container"
+fi
+
+if [[ -s /var/lib/xow/xow_dongle.bin ]]; then
+    pass "Xbox Wireless Adapter firmware is installed"
+else
+    warn "Xbox Wireless Adapter firmware is not installed; run xbox-wireless-setup once"
+fi
+
+if ((failures)); then
+    case "${PREFLIGHT_STRICT:-true}" in
+        1|true|TRUE|yes|YES|on|ON)
+            printf '[preflight] FAILED: %d blocking prerequisite(s) are missing\n' "$failures" >&2
+            exit 1
+            ;;
+        0|false|FALSE|no|NO|off|OFF)
+            warn "BYPASSED: ${failures} prerequisite failure(s); continuing because PREFLIGHT_STRICT=false"
+            exit 0
+            ;;
+        *)
+            printf '[preflight] ERROR: PREFLIGHT_STRICT must be true or false; received %q\n' \
+                "$PREFLIGHT_STRICT" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+pass "all blocking prerequisites passed"
+

@@ -1,0 +1,17 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if [[ ${EUID} -ne 0 ]]; then
+    exec sudo "$0" "$@"
+fi
+
+install -d -m 0755 /var/lib/xow
+/usr/local/bin/xow-get-firmware.sh "$@"
+
+service=/run/service/xbox-wireless
+if [[ -d $service ]]; then
+    printf '\nXbox Wireless Adapter firmware installed. Restarting its service...\n'
+    /command/s6-svc -r "$service"
+else
+    printf '\nXbox Wireless Adapter firmware installed. The driver will start with the container.\n'
+fi

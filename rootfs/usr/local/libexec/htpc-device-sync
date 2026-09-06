@@ -1,0 +1,40 @@
+#!/usr/bin/bash
+set -euo pipefail
+shopt -s nullglob
+
+source_root=/run/host-dev
+target_group=input
+
+mirror_character_device() {
+    local source=$1 destination=$2 major_hex minor_hex major minor current
+    [[ -c $source ]] || return 0
+
+    read -r major_hex minor_hex < <(stat -c '%t %T' "$source")
+    major=$((16#$major_hex))
+    minor=$((16#$minor_hex))
+    current=$(stat -c '%t:%T' "$destination" 2>/dev/null || true)
+
+    if [[ $current != "${major_hex}:${minor_hex}" ]]; then
+        rm -f "$destination"
+        mknod "$destination" c "$major" "$minor"
+    fi
+    chown root:"$target_group" "$destination"
+    chmod 0660 "$destination"
+}
+
+while true; do
+    for source in "$source_root"/hidraw*; do
+        mirror_character_device "$source" "/dev/$(basename "$source")"
+    done
+
+    for name in uinput; do
+        mirror_character_device "$source_root/$name" "/dev/$name"
+    done
+
+    for destination in /dev/hidraw*; do
+        [[ -e "$source_root/$(basename "$destination")" ]] || rm -f "$destination"
+    done
+
+    sleep 2
+done
+

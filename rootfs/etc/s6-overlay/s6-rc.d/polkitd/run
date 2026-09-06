@@ -1,0 +1,5 @@
+#!/command/with-contenv bash
+set -euo pipefail
+
+exec /usr/lib/polkit-1/polkitd --no-debug
+

@@ -1,0 +1,97 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+source /run/htpc/runtime.env
+
+export HOME=/home/htpc
+export USER=htpc
+export LOGNAME=htpc
+export PATH="/usr/local/bin:${PATH}"
+export XDG_RUNTIME_DIR="/run/user/${PUID}"
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=KDE
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SEAT=seat0
+export MOZ_ENABLE_WAYLAND=1
+export SDL_VIDEODRIVER=wayland
+export XKB_DEFAULT_LAYOUT="${KEYBOARD_LAYOUT:-us}"
+export KWIN_DRM_DEVICES="${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}"
+export __GLX_VENDOR_LIBRARY_NAME=nvidia
+export LIBVA_DRIVER_NAME=nvidia
+export PROTON_ENABLE_NVAPI=1
+export DXVK_ENABLE_NVAPI=1
+export XDG_DATA_DIRS="${HOME}/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share"
+
+child_pids=()
+
+cleanup() {
+    local pid
+    trap - EXIT INT TERM
+    for pid in "${child_pids[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
+    sleep 1
+    for pid in "${child_pids[@]}"; do
+        kill -9 "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+}
+
+terminate() {
+    exit 143
+}
+
+trap cleanup EXIT
+trap terminate INT TERM
+
+rm -rf \
+    "${XDG_RUNTIME_DIR}"/pipewire-* \
+    "${XDG_RUNTIME_DIR}"/pulse \
+    "${XDG_RUNTIME_DIR}"/wayland-* \
+    "${XDG_RUNTIME_DIR}"/.wayland-*.lock
+rm -f /run/htpc/audio-sink
+
+pipewire &
+child_pids+=("$!")
+
+for _ in {1..100}; do
+    [[ -S ${XDG_RUNTIME_DIR}/pipewire-0 ]] && break
+    sleep 0.1
+done
+if [[ ! -S ${XDG_RUNTIME_DIR}/pipewire-0 ]]; then
+    printf '[session] ERROR: PipeWire socket did not become ready\n' >&2
+    exit 1
+fi
+
+wireplumber &
+child_pids+=("$!")
+pipewire-pulse &
+child_pids+=("$!")
+
+/usr/local/libexec/htpc-select-audio &
+child_pids+=("$!")
+
+case "$SESSION" in
+    bigscreen)
+        session_command=(plasma-bigscreen-wayland)
+        ;;
+    plasma)
+        session_command=(startplasma-wayland)
+        ;;
+    *)
+        printf '[session] ERROR: unsupported session %s\n' "$SESSION" >&2
+        exit 2
+        ;;
+esac
+
+printf '[session] starting %s on %s\n' "$SESSION" "$KWIN_DRM_DEVICES"
+"${session_command[@]}" &
+session_pid=$!
+child_pids+=("$session_pid")
+/usr/local/libexec/htpc-configure-display || true
+
+wait "$session_pid"
+exit_code=$?
+printf '[session] %s exited with status %d\n' "$SESSION" "$exit_code" >&2
+exit "$exit_code"
+

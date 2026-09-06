@@ -1,0 +1,3 @@
+#!/command/with-contenv bash
+exec /usr/local/libexec/htpc-session
+

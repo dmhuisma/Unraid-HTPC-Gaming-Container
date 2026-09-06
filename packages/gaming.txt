@@ -1,0 +1,28 @@
+# Steam and the Linux gaming stack
+steam
+gamescope
+gamemode.x86_64
+gamemode.i686
+mangohud.x86_64
+mangohud.i686
+wine
+winetricks
+protontricks
+lutris
+cabextract
+p7zip
+p7zip-plugins
+libusb1
+evtest
+
+# Native and 32-bit graphics loaders; the NVIDIA vendor driver is injected at runtime
+vulkan-tools
+vulkan-loader
+vulkan-loader.i686
+libglvnd-glx
+libglvnd-glx.i686
+mesa-demos
+egl-utils
+mesa-vulkan-drivers
+mesa-vulkan-drivers.i686
+

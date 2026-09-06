@@ -1,0 +1,12 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+source /run/htpc/runtime.env
+
+export HOME=/home/htpc
+export USER=htpc
+export LOGNAME=htpc
+export XDG_RUNTIME_DIR="/run/user/${PUID}"
+
+exec /command/s6-setuidgid htpc dbus-run-session -- /usr/local/libexec/htpc-session-inner
+

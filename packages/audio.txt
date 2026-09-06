@@ -1,0 +1,12 @@
+# Per-session audio and desktop integration
+pipewire
+pipewire-alsa
+pipewire-pulseaudio
+pipewire-libs.i686
+wireplumber
+alsa-utils
+alsa-lib.i686
+pulseaudio-utils
+pulseaudio-libs.i686
+rtkit
+

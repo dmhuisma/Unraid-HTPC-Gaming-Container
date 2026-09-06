@@ -1,0 +1,33 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+source /run/htpc/runtime.env
+
+primary_display=${PRIMARY_DISPLAY:-}
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/${PUID}}
+
+if [[ -z $primary_display ]]; then
+    printf '[display] PRIMARY_DISPLAY is unset; leaving output selection to KWin\n'
+    exit 0
+fi
+
+for _ in {1..150}; do
+    [[ -S ${runtime_dir}/wayland-0 ]] && break
+    sleep 0.1
+done
+
+if [[ ! -S ${runtime_dir}/wayland-0 ]]; then
+    printf '[display] ERROR: Wayland socket did not become ready; cannot select %s\n' \
+        "$primary_display" >&2
+    exit 1
+fi
+
+if timeout 10 env XDG_RUNTIME_DIR="$runtime_dir" WAYLAND_DISPLAY=wayland-0 \
+    QT_QPA_PLATFORM=wayland \
+    kscreen-doctor "output.${primary_display}.priority.1"; then
+    printf '[display] selected %s as the primary output\n' "$primary_display"
+else
+    printf '[display] ERROR: could not select %s; keeping KWin automatic output selection\n' \
+        "$primary_display" >&2
+    exit 1
+fi

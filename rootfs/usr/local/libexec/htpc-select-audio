@@ -1,0 +1,61 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+audio_pci=${AUDIO_PCI_ID:-0000:01:00.1}
+audio_override=${AUDIO_SINK:-}
+last_sink=
+attempt=0
+
+find_sink() {
+    local dump=$1
+    if [[ -n $audio_override ]]; then
+        jq -r --arg sink "$audio_override" '
+            .[]
+            | select(.type == "PipeWire:Interface:Node")
+            | select((.info.props["media.class"] // "") == "Audio/Sink")
+            | select((.info.props["node.name"] // "") == $sink)
+            | [.id, .info.props["node.name"]] | @tsv
+        ' <<< "$dump" | head -n1
+        return
+    fi
+
+    jq -r --arg pci "$audio_pci" '
+        ([.[]
+          | select(.type == "PipeWire:Interface:Device")
+          | select(((.info.props["device.bus-path"] // "") | contains($pci))
+                or ((.info.props["device.name"] // "") | contains($pci)))
+          | .id][0]) as $device
+        | .[]
+        | select(.type == "PipeWire:Interface:Node")
+        | select((.info.props["media.class"] // "") == "Audio/Sink")
+        | select((.info.props["device.id"] // "") == ($device | tostring))
+        | [.id, .info.props["node.name"]] | @tsv
+    ' <<< "$dump" | head -n1
+}
+
+while true; do
+    dump=$(pw-dump 2>/dev/null || true)
+    sink=$(find_sink "$dump" 2>/dev/null || true)
+    if [[ -n $sink ]]; then
+        sink_id=${sink%%$'\t'*}
+        sink_name=${sink#*$'\t'}
+        if [[ $sink_name != "$last_sink" ]]; then
+            if wpctl set-default "$sink_id" && wpctl set-mute "$sink_id" 0; then
+                printf '%s\t%s\n' "$sink_id" "$sink_name" > /run/htpc/audio-sink
+                printf '[audio] selected audio output %s (%s)\n' "$sink_name" "$sink_id"
+                last_sink=$sink_name
+            fi
+        fi
+    elif ((attempt % 6 == 0)); then
+        if [[ -n $audio_override ]]; then
+            printf '[audio] waiting for configured sink %s\n' "$audio_override" >&2
+        else
+            printf '[audio] waiting for an audio output on PCI device %s\n' "$audio_pci" >&2
+        fi
+        rm -f /run/htpc/audio-sink
+        last_sink=
+    fi
+    attempt=$((attempt + 1))
+    sleep 5
+done
+

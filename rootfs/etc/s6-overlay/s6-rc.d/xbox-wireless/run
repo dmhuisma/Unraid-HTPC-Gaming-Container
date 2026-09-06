@@ -1,0 +1,18 @@
+#!/command/with-contenv bash
+set -euo pipefail
+
+firmware=/var/lib/xow/xow_dongle.bin
+
+install -d -m 0755 /var/lib/xow
+
+until [[ -c /dev/uinput ]]; do
+    printf '[xbox-wireless] waiting for the host uinput device\n' >&2
+    sleep 5
+done
+
+until [[ -s $firmware ]]; do
+    printf '[xbox-wireless] firmware is missing; run: xbox-wireless-setup\n' >&2
+    sleep 30
+done
+
+exec /usr/local/bin/xow

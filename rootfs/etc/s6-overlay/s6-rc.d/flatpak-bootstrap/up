@@ -1,0 +1,4 @@
+#!/command/execlineb -P
+/command/with-contenv
+/usr/local/libexec/htpc-flatpak-bootstrap
+

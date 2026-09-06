@@ -1,0 +1,53 @@
+#!/usr/bin/bash
+set -uo pipefail
+
+source /run/htpc/runtime.env 2>/dev/null || true
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/${PUID:-99}}
+
+printf 'Session:          %s\n' "${SESSION:-unknown}"
+printf 'Steam preload:    %s\n' "${STEAM_PRELOAD:-unknown}"
+printf 'Desktop UID/GID:  %s/%s\n' "${PUID:-unknown}" "${PGID:-unknown}"
+printf 'Primary display:  %s\n' "${PRIMARY_DISPLAY:-auto}"
+printf 'DRM device:       %s\n' "${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}"
+printf 'Wayland socket:   '
+[[ -S ${runtime_dir}/wayland-0 ]] && printf 'ready\n' || printf 'missing\n'
+
+printf 'GPU:              '
+nvidia-smi --query-gpu=name,uuid,driver_version --format=csv,noheader 2>/dev/null \
+    || printf 'unavailable\n'
+
+printf 'Audio output:     '
+if [[ -s /run/htpc/audio-sink ]]; then
+    cut -f2- /run/htpc/audio-sink
+else
+    printf 'not selected\n'
+fi
+
+printf 'Xbox Wireless:    '
+if pgrep -x xow >/dev/null 2>&1; then
+    printf 'driver running\n'
+elif [[ -s /var/lib/xow/xow_dongle.bin ]]; then
+    printf 'firmware ready, driver waiting/restarting\n'
+else
+    printf 'setup required (run xbox-wireless-setup)\n'
+fi
+
+printf '\nControllers:\n'
+awk -F= '/^N: Name=/{gsub(/^"|"$/, "", $2); if (tolower($2) ~ /(xbox|gamepad|controller)/) print "  " $2}' \
+    /proc/bus/input/devices 2>/dev/null
+if ! grep -Eiq '^N: Name=.*(xbox|gamepad|controller)' /proc/bus/input/devices 2>/dev/null; then
+    printf '  none detected\n'
+fi
+
+printf '\nProcesses:\n'
+for process in kwin_wayland plasmashell pipewire wireplumber pipewire-pulse steam; do
+    if pgrep --uid "${PUID:-99}" --exact "$process" >/dev/null 2>&1; then
+        printf '  %-16s running\n' "$process"
+    else
+        printf '  %-16s stopped\n' "$process"
+    fi
+done
+
+printf '\nPipeWire:\n'
+XDG_RUNTIME_DIR="$runtime_dir" wpctl status -n 2>/dev/null \
+    || printf '  unavailable\n'

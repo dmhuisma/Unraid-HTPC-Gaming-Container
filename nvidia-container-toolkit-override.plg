@@ -1,0 +1,343 @@
+<?xml version='1.0' standalone='yes'?>
+
+<!DOCTYPE PLUGIN [
+<!ENTITY name "nvidia-container-toolkit-override">
+<!ENTITY version "2026.09.03.1">
+<!ENTITY plugin "/boot/config/plugins/&name;">
+<!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
+]>
+
+<PLUGIN name="&name;" author="local" version="&version;" min="6.12.0">
+
+<CHANGES>
+###2026.09.03.1
+- Register the mode-specific nvidia-legacy runtime with Docker
+- Reload Docker's runtime configuration without restarting containers
+
+###2026.09.02.1
+- Fix archive extraction by keeping status and checksum output out of the
+  command substitution used to obtain each downloaded archive path
+
+###2026.09.02
+- Initial release
+- Installs Unraid-built nvidia-container-toolkit 1.20.0
+- Installs matching Unraid-built libnvidia-container 1.20.0
+- Re-applies the override whenever Docker starts
+</CHANGES>
+
+<FILE Name="&emhttp;/apply.sh" Mode="755">
+<INLINE>
+#!/bin/bash
+
+set -u
+
+VERSION="1.20.0"
+PLUGIN_DIR="/boot/config/plugins/nvidia-container-toolkit-override"
+PKG_DIR="${PLUGIN_DIR}/packages"
+LOG_TAG="nvidia-toolkit-override"
+
+TOOLKIT_REPO="unraid/nvidia-container-toolkit"
+LIB_REPO="unraid/libnvidia-container"
+
+mkdir -p "${PKG_DIR}"
+
+log() {
+    # download_release_archive is called via command substitution. Keep its
+    # stdout reserved for the archive path so status text cannot become part
+    # of the filename passed to tar.
+    echo "[NVIDIA Toolkit Override] $*" &gt;&amp;2
+    logger -t "${LOG_TAG}" "$*"
+}
+
+get_asset_url() {
+    local repo="$1"
+    local filename="$2"
+    wget -qO- "https://api.github.com/repos/${repo}/releases/tags/${VERSION}" \
+        | jq -r --arg name "${filename}" '.assets[] | select(.name == $name) | .browser_download_url' \
+        | head -n1
+}
+
+verify_checksum_if_available() {
+    local repo="$1"
+    local archive="$2"
+    local filename
+    local checksum_name
+    local checksum_url
+
+    filename="$(basename "${archive}")"
+
+    for checksum_name in "${filename}.sha256" "${filename}.md5"; do
+        checksum_url="$(get_asset_url "${repo}" "${checksum_name}")"
+
+        if [ -n "${checksum_url}" ] &amp;&amp; [ "${checksum_url}" != "null" ]; then
+            log "Downloading checksum ${checksum_name}"
+            if ! wget -q -O "${PKG_DIR}/${checksum_name}" "${checksum_url}"; then
+                log "ERROR: Failed to download ${checksum_name}"
+                return 1
+            fi
+
+            if [[ "${checksum_name}" == *.sha256 ]]; then
+                (
+                    cd "${PKG_DIR}" || exit 1
+                    sha256sum -c "${checksum_name}"
+                ) &gt;&amp;2
+            else
+                (
+                    cd "${PKG_DIR}" || exit 1
+                    md5sum -c "${checksum_name}"
+                ) &gt;&amp;2
+            fi
+            return $?
+        fi
+    done
+
+    log "No checksum asset published for ${filename}; continuing without release checksum."
+    return 0
+}
+
+download_release_archive() {
+    local repo="$1"
+    local filename="$2"
+    local destination="${PKG_DIR}/${filename}"
+    local url
+
+    url="$(get_asset_url "${repo}" "${filename}")"
+
+    if [ -z "${url}" ] || [ "${url}" = "null" ]; then
+        log "ERROR: Could not find ${filename} in ${repo} release ${VERSION}"
+        return 1
+    fi
+
+    if [ ! -s "${destination}" ]; then
+        log "Downloading ${filename}"
+        if ! wget -q --show-progress --progress=bar:force:noscroll -O "${destination}.tmp" "${url}"; then
+            rm -f "${destination}.tmp"
+            log "ERROR: Download failed for ${filename}"
+            return 1
+        fi
+        mv "${destination}.tmp" "${destination}"
+    else
+        log "Using cached ${filename}"
+    fi
+
+    verify_checksum_if_available "${repo}" "${destination}" || {
+        log "ERROR: Checksum verification failed for ${filename}"
+        rm -f "${destination}"
+        return 1
+    }
+
+    echo "${destination}"
+}
+
+register_legacy_runtime() {
+    local daemon_config="/etc/docker/daemon.json"
+    local docker_pid
+    local runtime_registered=false
+    local temp_config
+
+    if [ ! -x /usr/bin/nvidia-container-runtime.legacy ]; then
+        log "ERROR: The nvidia-container-runtime.legacy executable is unavailable."
+        return 1
+    fi
+
+    mkdir -p "$(dirname "${daemon_config}")"
+    temp_config="$(mktemp "${daemon_config}.tmp.XXXXXX")" || return 1
+
+    if [ -s "${daemon_config}" ]; then
+        if ! jq '
+            .runtimes = (.runtimes // {}) |
+            .runtimes["nvidia"] = (
+                .runtimes["nvidia"] // {
+                    "path": "/usr/bin/nvidia-container-runtime",
+                    "runtimeArgs": []
+                }
+            ) |
+            .runtimes["nvidia-legacy"] = {
+                "path": "/usr/bin/nvidia-container-runtime.legacy",
+                "runtimeArgs": []
+            }
+        ' "${daemon_config}" &gt; "${temp_config}"; then
+            rm -f "${temp_config}"
+            log "ERROR: Failed to update ${daemon_config}."
+            return 1
+        fi
+        chown --reference="${daemon_config}" "${temp_config}"
+        chmod --reference="${daemon_config}" "${temp_config}"
+    else
+        if ! jq -n '
+            {
+                "runtimes": {
+                    "nvidia": {
+                        "path": "/usr/bin/nvidia-container-runtime",
+                        "runtimeArgs": []
+                    },
+                    "nvidia-legacy": {
+                        "path": "/usr/bin/nvidia-container-runtime.legacy",
+                        "runtimeArgs": []
+                    }
+                }
+            }
+        ' &gt; "${temp_config}"; then
+            rm -f "${temp_config}"
+            log "ERROR: Failed to create ${daemon_config}."
+            return 1
+        fi
+        chmod 0644 "${temp_config}"
+    fi
+
+    if command -v dockerd &gt;/dev/null 2&gt;&amp;1 \
+        &amp;&amp; ! dockerd --validate --config-file="${temp_config}" &gt;/dev/null 2&gt;&amp;1; then
+        rm -f "${temp_config}"
+        log "ERROR: Refusing to install an invalid Docker daemon configuration."
+        return 1
+    fi
+
+    if [ -s "${daemon_config}" ] &amp;&amp; cmp -s "${daemon_config}" "${temp_config}"; then
+        rm -f "${temp_config}"
+        log "Docker runtime nvidia-legacy is already present in ${daemon_config}."
+    else
+        mv "${temp_config}" "${daemon_config}"
+        log "Registered Docker runtime nvidia-legacy in ${daemon_config}."
+    fi
+
+    docker_pid="$(pgrep -xo dockerd || true)"
+    if [ -z "${docker_pid}" ]; then
+        log "Docker is not running; it will load nvidia-legacy when it starts."
+        return 0
+    fi
+
+    if timeout 5 docker info --format '{{json .Runtimes}}' 2&gt;/dev/null \
+        | jq -e 'has("nvidia-legacy")' &gt;/dev/null; then
+        runtime_registered=true
+    fi
+
+    if [ "${runtime_registered}" != true ]; then
+        log "Reloading Docker to activate the nvidia-legacy runtime."
+        if ! kill -HUP "${docker_pid}"; then
+            log "ERROR: Failed to signal Docker to reload its configuration."
+            return 1
+        fi
+    fi
+
+    for attempt in {1..20}; do
+        if timeout 5 docker info --format '{{json .Runtimes}}' 2&gt;/dev/null \
+            | jq -e 'has("nvidia-legacy")' &gt;/dev/null; then
+            log "Docker runtime nvidia-legacy is active."
+            return 0
+        fi
+        sleep 0.25
+    done
+
+    log "ERROR: Docker did not report nvidia-legacy after reloading."
+    return 1
+}
+
+apply_override() {
+    local toolkit_file="nvidia-container-toolkit-v${VERSION}.tar.gz"
+    local lib_file="libnvidia-container-v${VERSION}.tar.gz"
+    local toolkit_archive
+    local lib_archive
+
+    if ! command -v jq &gt;/dev/null 2&gt;&amp;1; then
+        log "ERROR: jq is required but was not found."
+        return 1
+    fi
+
+    toolkit_archive="$(download_release_archive "${TOOLKIT_REPO}" "${toolkit_file}")" || return 1
+    lib_archive="$(download_release_archive "${LIB_REPO}" "${lib_file}")" || return 1
+
+    log "Installing libnvidia-container ${VERSION}"
+    tar -xzf "${lib_archive}" -C / || {
+        log "ERROR: Failed to extract ${lib_file}"
+        return 1
+    }
+
+    log "Installing nvidia-container-toolkit ${VERSION}"
+    tar -xzf "${toolkit_archive}" -C / || {
+        log "ERROR: Failed to extract ${toolkit_file}"
+        return 1
+    }
+
+    hash -r
+
+    register_legacy_runtime || return 1
+
+    if command -v nvidia-ctk &gt;/dev/null 2&gt;&amp;1; then
+        log "nvidia-ctk: $(nvidia-ctk --version 2&gt;&amp;1 | head -n1)"
+    fi
+
+    if command -v nvidia-container-cli &gt;/dev/null 2&gt;&amp;1; then
+        log "nvidia-container-cli: $(nvidia-container-cli --version 2&gt;&amp;1 | head -n1)"
+    fi
+
+    if command -v nvidia-container-runtime &gt;/dev/null 2&gt;&amp;1; then
+        log "nvidia-container-runtime: $(nvidia-container-runtime --version 2&gt;&amp;1 | head -n1)"
+    fi
+
+    log "NVIDIA Container Toolkit override ${VERSION} applied successfully."
+}
+
+apply_override
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/event/docker_started" Mode="755">
+<INLINE>
+#!/bin/bash
+/usr/local/emhttp/plugins/nvidia-container-toolkit-override/apply.sh
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/event/started" Mode="755">
+<INLINE>
+#!/bin/bash
+
+# Fallback for systems where Docker was already running before this plugin's
+# docker_started event hook was registered.
+if pgrep -x dockerd &gt;/dev/null 2&gt;&amp;1; then
+    /usr/local/emhttp/plugins/nvidia-container-toolkit-override/apply.sh
+fi
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/README.md">
+<INLINE>
+**NVIDIA Container Toolkit Override**
+
+Locally overrides the NVIDIA Container Toolkit and libnvidia-container supplied
+by the NVIDIA Driver plugin with Unraid's official 1.20.0 builds.
+
+The override is re-applied whenever Docker starts because the NVIDIA Driver
+plugin may restore its bundled toolkit during boot.
+
+The plugin also registers nvidia-container-runtime.legacy as the Docker runtime
+named nvidia-legacy. If Docker is already running, the runtime list is reloaded
+without restarting the daemon or its containers.
+
+Remove this plugin once the NVIDIA Driver plugin bundles version 1.20.0 or newer.
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash">
+<INLINE>
+echo
+echo "Applying NVIDIA Container Toolkit 1.20.0 override..."
+/usr/local/emhttp/plugins/nvidia-container-toolkit-override/apply.sh || {
+    echo
+    echo "WARNING: NVIDIA Container Toolkit override could not be applied."
+    echo "Check syslog for entries tagged nvidia-toolkit-override."
+}
+echo
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+rm -rf /usr/local/emhttp/plugins/nvidia-container-toolkit-override
+rm -rf /boot/config/plugins/nvidia-container-toolkit-override
+echo "NVIDIA Container Toolkit Override removed."
+echo "Reinstall the NVIDIA Driver plugin or reboot to restore its bundled toolkit."
+</INLINE>
+</FILE>
+
+</PLUGIN>

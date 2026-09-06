@@ -1,0 +1,12 @@
+# RPM Fusion replaces Fedora's patent-restricted multimedia components
+ffmpeg
+libavcodec-freeworld
+gstreamer1-plugins-base
+gstreamer1-plugins-good
+gstreamer1-plugins-bad-free
+gstreamer1-plugins-bad-freeworld
+gstreamer1-plugins-ugly
+gstreamer1-plugin-openh264
+libva-utils
+libva-nvidia-driver
+
