@@ -32,6 +32,15 @@ else
     printf 'setup required (run xbox-wireless-setup)\n'
 fi
 
+printf 'System Bridge:    '
+if [[ ${SYSTEM_BRIDGE_ENABLED:-false} != true ]]; then
+    printf 'disabled\n'
+elif pgrep --uid "${PUID:-99}" --exact system-bridge >/dev/null 2>&1; then
+    printf 'running on port %s\n' "${SYSTEM_BRIDGE_PORT:-9170}"
+else
+    printf 'enabled, not running\n'
+fi
+
 printf '\nControllers:\n'
 awk -F= '/^N: Name=/{gsub(/^"|"$/, "", $2); if (tolower($2) ~ /(xbox|gamepad|controller)/) print "  " $2}' \
     /proc/bus/input/devices 2>/dev/null

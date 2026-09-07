@@ -39,6 +39,7 @@ services:
       KWIN_RENDER_DEVICE: /dev/dri/nvidia-render
       AUDIO_PCI_ID: ${AUDIO_PCI_ID:-0000:01:00.1}
       AUDIO_SINK: ${AUDIO_SINK:-}
+      SYSTEM_BRIDGE_TOKEN: ${SYSTEM_BRIDGE_TOKEN:-}
 
     devices:
       - source: ${DRM_CARD_PATH:-/dev/dri/by-path/pci-0000:01:00.0-card}

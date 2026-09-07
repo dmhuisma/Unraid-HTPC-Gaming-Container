@@ -5,12 +5,15 @@ Use the TV-friendly KDE Bigscreen home screen or switch to the standard KDE Plas
 
 This container can run on compatible Linux systems, but it was developed with an **Unraid host** in mind.
 
+Warning: This container was primarily vibe coded.
+
 ## Features
 
 - **Gaming:** Steam with Big Picture, Lutris, Wine, and tools for running Windows games with Proton.
 - **Gaming tools:** Gamescope, GameMode, MangoHud, Winetricks, Protontricks, and ProtonUp-Qt.
 - **Media and desktop:** Firefox, Haruna/MPV, multimedia codecs, and KDE apps for files, documents, and screenshots.
 - **Apps:** Discover and Flathub for installing additional software.
+- **Home Assistant:** optional System Bridge desktop app for monitoring and controlling the container.
 - **Controllers:** wired USB controllers and Xbox Wireless Adapter support, including hot-plugging.
 - **Saved data:** persistent settings, saves, installed apps, and a separate games folder.
 
@@ -71,6 +74,7 @@ Edit `.env` before starting:
 | `HOME_PATH`, `XBOX_DATA_PATH` | Folders for settings, saves, apps, and Xbox adapter firmware. |
 | `PUID`, `PGID` | File ownership IDs. Defaults `99` and `100` match Unraid's `nobody:users`. |
 | `TZ`, `KEYBOARD_LAYOUT` | Your time zone and keyboard layout. |
+| `SYSTEM_BRIDGE_TOKEN` | Your System Bridge API token. Leave empty to keep System Bridge disabled. |
 
 The example GPU values belong to the original host; replace them with yours.
 
@@ -99,6 +103,22 @@ docker compose up -d --force-recreate
 ```
 
 Manage host networking, storage, and power from Unraid or your host OS.
+
+## Home Assistant System Bridge
+
+Set `SYSTEM_BRIDGE_TOKEN` in `.env` and recreate the container to start [System Bridge](https://github.com/timmo001/system-bridge):
+
+```dotenv
+SYSTEM_BRIDGE_TOKEN=replace-with-your-token
+```
+
+```bash
+docker compose up -d --force-recreate
+```
+
+Because the container uses host networking, System Bridge is available on its default port, `9170`, and advertises itself for Home Assistant discovery. It starts inside the KDE session so its taskbar icon is available, and it is added to KWin's XWayland input allowlist so Home Assistant keyboard and mouse commands reach the Wayland desktop. Its settings and token are stored in `HOME_PATH` with the rest of the desktop account's persistent data.
+
+Leave `SYSTEM_BRIDGE_TOKEN` empty and recreate the container to keep System Bridge from starting. You can check its state with `docker compose exec htpc htpc-status`.
 
 ## Audio
 

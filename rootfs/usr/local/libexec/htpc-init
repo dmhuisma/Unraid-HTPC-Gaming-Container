@@ -30,6 +30,12 @@ SESSION=${SESSION:-bigscreen}
 PRIMARY_DISPLAY=${PRIMARY_DISPLAY:-}
 STEAM_PRELOAD=$(normalize_bool "${STEAM_PRELOAD:-true}") \
     || fatal "STEAM_PRELOAD must be true or false"
+system_bridge_token_tmp=
+
+cleanup() {
+    [[ -z $system_bridge_token_tmp ]] || rm -f -- "$system_bridge_token_tmp"
+}
+trap cleanup EXIT
 
 require_uint PUID "$PUID"
 require_uint PGID "$PGID"
@@ -137,15 +143,61 @@ else
     rm -f "$autostart_file"
 fi
 
+system_bridge_enabled=false
+system_bridge_autostart_file=/home/htpc/.config/autostart/system-bridge.desktop
+if [[ -n ${SYSTEM_BRIDGE_TOKEN:-} ]]; then
+    system_bridge_config_dir=/home/htpc/.local/share/system-bridge/v5
+    system_bridge_token_file=${system_bridge_config_dir}/token
+
+    install -d -m 0755 -o "$PUID" -g "$PGID" "$system_bridge_config_dir"
+    system_bridge_token_tmp=$(mktemp "${system_bridge_config_dir}/.token.XXXXXX")
+    printf '%s' "$SYSTEM_BRIDGE_TOKEN" > "$system_bridge_token_tmp"
+    chown "$PUID:$PGID" "$system_bridge_token_tmp"
+    chmod 0600 "$system_bridge_token_tmp"
+    mv -f -- "$system_bridge_token_tmp" "$system_bridge_token_file"
+    system_bridge_token_tmp=
+
+    xwayland_no_prompt_apps=$(runuser -u htpc -- env HOME=/home/htpc \
+        kreadconfig6 --file kwinrc --group Xwayland --key XwaylandEisNoPromptApps)
+    case ",$xwayland_no_prompt_apps," in
+        *,system-bridge,*) ;;
+        *)
+            xwayland_no_prompt_apps="${xwayland_no_prompt_apps:+${xwayland_no_prompt_apps},}system-bridge"
+            runuser -u htpc -- env HOME=/home/htpc \
+                kwriteconfig6 --file kwinrc --group Xwayland \
+                --key XwaylandEisNoPromptApps "$xwayland_no_prompt_apps"
+            ;;
+    esac
+
+    cat > "$system_bridge_autostart_file" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=System Bridge
+Comment=Connect this system to Home Assistant
+Exec=/usr/bin/system-bridge backend
+Icon=system-bridge
+Terminal=false
+OnlyShowIn=KDE;
+X-KDE-autostart-after=panel
+X-KDE-StartupNotify=false
+EOF
+    chown "$PUID:$PGID" "$system_bridge_autostart_file"
+    chmod 0644 "$system_bridge_autostart_file"
+    system_bridge_enabled=true
+else
+    rm -f "$system_bridge_autostart_file"
+fi
+
 cat > /run/htpc/runtime.env <<EOF
 PUID=${PUID}
 PGID=${PGID}
 SESSION=${SESSION}
 STEAM_PRELOAD=${STEAM_PRELOAD}
+SYSTEM_BRIDGE_ENABLED=${system_bridge_enabled}
 PRIMARY_DISPLAY=${PRIMARY_DISPLAY}
 XDG_RUNTIME_DIR=/run/user/${PUID}
 EOF
 chmod 0644 /run/htpc/runtime.env
 
-log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, primary_display=${PRIMARY_DISPLAY:-auto}"
+log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, system_bridge=${system_bridge_enabled}, primary_display=${PRIMARY_DISPLAY:-auto}"
 /usr/local/libexec/htpc-preflight

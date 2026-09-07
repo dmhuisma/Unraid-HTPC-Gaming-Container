@@ -7,6 +7,6 @@ export HOME=/home/htpc
 export USER=htpc
 export LOGNAME=htpc
 export XDG_RUNTIME_DIR="/run/user/${PUID}"
+unset SYSTEM_BRIDGE_TOKEN
 
 exec /command/s6-setuidgid htpc dbus-run-session -- /usr/local/libexec/htpc-session-inner
-

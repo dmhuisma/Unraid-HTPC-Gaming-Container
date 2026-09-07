@@ -26,6 +26,8 @@ ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae92
 ARG RPMFUSION_FREE_SHA256=8af2dbb02e3a72f0961ec79cf1ea3f350719cb830b0f99f59e939389feb34b1c
 ARG RPMFUSION_NONFREE_SHA256=c2606f494b0c4417bf6632f865448da3febb420e19182e47874d8db4c35a8a8e
 ARG GAME_DEVICES_UDEV_COMMIT=aaaf684043b33a330630335a3782b02ecf87a52e
+ARG SYSTEM_BRIDGE_VERSION=5.6.6
+ARG SYSTEM_BRIDGE_RPM_SHA256=d92bdd35bc95621ebcf10b597ab092e3684c8a4f3cc867f452bdc858ddac8f8d
 
 LABEL org.opencontainers.image.title="Fedora KDE Bigscreen Gaming Container" \
       org.opencontainers.image.description="KDE Plasma Bigscreen and Steam on a physical NVIDIA Wayland display" \
@@ -56,6 +58,12 @@ RUN dnf -y upgrade --refresh \
     && install_manifest /tmp/package-manifests/audio.txt \
     && mapfile -t media_packages < <(sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d' /tmp/package-manifests/media.txt) \
     && dnf -y --setopt=install_weak_deps=False install --allowerasing "${media_packages[@]}" \
+    && curl --fail --location --retry 3 \
+        --output /tmp/system-bridge.rpm \
+        "https://github.com/timmo001/system-bridge/releases/download/${SYSTEM_BRIDGE_VERSION}/system-bridge-${SYSTEM_BRIDGE_VERSION}-1.x86_64.rpm" \
+    && echo "${SYSTEM_BRIDGE_RPM_SHA256}  /tmp/system-bridge.rpm" | sha256sum --check --strict \
+    && dnf -y --setopt=install_weak_deps=False install /tmp/system-bridge.rpm \
+    && rm -f /tmp/system-bridge.rpm \
     && flatpak repair --system \
     && rm -f /usr/share/dbus-1/system-services/org.freedesktop.fwupd.service \
     && git clone --filter=blob:none --no-checkout https://codeberg.org/fabiscafe/game-devices-udev.git /tmp/game-devices-udev \
@@ -109,6 +117,7 @@ ENV HOME=/home/htpc \
     KEYBOARD_LAYOUT=us \
     AUDIO_PCI_ID=0000:01:00.1 \
     AUDIO_SINK= \
+    SYSTEM_BRIDGE_TOKEN= \
     HTPC_GPU_UUID=GPU-79a21967-a7ad-e891-441e-70842dce4c75 \
     NVIDIA_DRIVER_CAPABILITIES=all \
     KWIN_DRM_DEVICES=/dev/dri/nvidia-card \
