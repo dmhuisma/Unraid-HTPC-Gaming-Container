@@ -12,7 +12,7 @@ Warning: This container was primarily vibe coded.
 - **Gaming:** Steam with Big Picture, Lutris, Wine, and tools for running Windows games with Proton.
 - **Gaming tools:** Gamescope, GameMode, MangoHud, Winetricks, Protontricks, and ProtonUp-Qt.
 - **Media and desktop:** Firefox, Haruna/MPV, multimedia codecs, and KDE apps for files, documents, and screenshots.
-- **Apps:** Discover and Flathub for installing additional software.
+- **Apps:** Discover, Flathub, and FUSE 2/3 support for installing additional software and running AppImages.
 - **Home Assistant:** optional System Bridge desktop app for monitoring and controlling the container.
 - **Controllers:** wired USB controllers and Xbox Wireless Adapter support, including hot-plugging.
 - **Saved data:** persistent settings, saves, installed apps, and a separate games folder.
@@ -94,6 +94,7 @@ ProtonUp-Qt installs on first start and needs internet access. If it is missing,
 - **Steam at startup:** `STEAM_PRELOAD=true` starts Steam minimized, using Big Picture with Bigscreen or desktop mode with Plasma. Set it to `false` to launch Steam yourself.
 - **Choose a display:** leave `PRIMARY_DISPLAY` empty for automatic selection, or set a connector name such as `HDMI-A-1`.
 - **Install apps:** use Discover. Use ProtonUp-Qt to add compatibility tools such as GE-Proton.
+- **Run AppImages:** make the file executable (`chmod +x Some.AppImage`), then open it or run it from Konsole. The host must provide `/dev/fuse`; `make preflight` checks this.
 - **Keep your data:** back up `HOME_PATH`; it holds settings, saves, and installed user apps. Game downloads live in the separate games folder.
 
 Apply `.env` or Compose changes with:
@@ -164,3 +165,4 @@ docker compose exec htpc htpc-status # Display, audio, and controller status
 - **Runtime or Steam graphics errors:** check that the toolkit override is installed and `compose.yaml` uses `runtime: nvidia-legacy`.
 - **No sound:** check the USB device, Sound Driver, and selected KDE output. Set `AUDIO_SINK` as above to keep your output selected.
 - **Controller missing:** rerun the Unraid controller setup, reconnect the device, and complete firmware setup for the wireless adapter.
+- **AppImage will not mount:** run `make preflight` and confirm `/dev/fuse` is available on the host, then rebuild and recreate the container.

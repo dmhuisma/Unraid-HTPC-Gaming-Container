@@ -38,6 +38,8 @@ polkit
 polkit-kde
 PackageKit
 flatpak
+fuse
+fuse-libs
 fuse3
 xdg-utils
 xdg-user-dirs

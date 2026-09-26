@@ -182,6 +182,12 @@ else
     fail "/dev/bus/usb is unavailable"
 fi
 
+if [[ -c /dev/fuse ]]; then
+    pass "/dev/fuse is available for AppImages"
+else
+    fail "/dev/fuse is unavailable; load the host's fuse kernel module"
+fi
+
 if [[ -c /dev/uinput ]]; then
     pass "/dev/uinput is available"
 else

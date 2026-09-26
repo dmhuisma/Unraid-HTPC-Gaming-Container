@@ -18,6 +18,10 @@ services:
     shm_size: ${SHM_SIZE:-8gb}
     tty: true
     stdin_open: true
+    deploy:
+      resources:
+        limits:
+          memory: 12G
 
     environment:
       HTPC_PASSWORD: ${HTPC_PASSWORD:-htpc}
@@ -42,6 +46,9 @@ services:
       SYSTEM_BRIDGE_TOKEN: ${SYSTEM_BRIDGE_TOKEN:-}
 
     devices:
+      - source: /dev/fuse
+        target: /dev/fuse
+        permissions: rwm
       - source: ${DRM_CARD_PATH:-/dev/dri/by-path/pci-0000:01:00.0-card}
         target: /dev/dri/nvidia-card
         permissions: rwm
