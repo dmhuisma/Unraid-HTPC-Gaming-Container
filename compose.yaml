@@ -66,6 +66,7 @@ services:
       - /run/udev:/run/udev:ro
       - ${XBOX_DATA_PATH:-./data/xbox}:/var/lib/xow
       - /etc/localtime:/etc/localtime:ro
+      - console-state:/var/lib/htpc-console
 
     tmpfs:
       - /run/user:rw,nosuid,nodev,mode=0755,size=64m
@@ -76,3 +77,6 @@ services:
       nofile:
         soft: 524288
         hard: 524288
+
+volumes:
+  console-state:

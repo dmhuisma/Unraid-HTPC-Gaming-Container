@@ -166,3 +166,21 @@ docker compose exec htpc htpc-status # Display, audio, and controller status
 - **No sound:** check the USB device, Sound Driver, and selected KDE output. Set `AUDIO_SINK` as above to keep your output selected.
 - **Controller missing:** rerun the Unraid controller setup, reconnect the device, and complete firmware setup for the wireless adapter.
 - **AppImage will not mount:** run `make preflight` and confirm `/dev/fuse` is available on the host, then rebuild and recreate the container.
+
+### Local console keyboard
+
+Keyboard input to Unraid's local login console is automatically disabled while
+KDE runs and restored when the desktop stops. Avoid switching host virtual
+terminals while KDE is running. SSH and Unraid's web terminal remain available.
+
+If the local keyboard remains disabled after a forced shutdown, restart the
+container or restore it without starting KDE. From Unraid's web terminal or SSH,
+run these commands in the project directory:
+
+```bash
+docker compose stop htpc
+docker compose run --rm --no-deps --entrypoint /usr/local/libexec/htpc-console-guard htpc restore
+```
+
+Do not delete the `console-state` volume before recovery is complete. If console
+protection prevents the desktop from starting, check `[console-guard]` in the logs.

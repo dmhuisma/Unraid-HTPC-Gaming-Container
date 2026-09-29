@@ -38,6 +38,18 @@
       }
     },
     {
+      "label": "Stop",
+      "type": "shell",
+      "command": "docker compose stop htpc",
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+      },
+      "options": {
+        "cwd": "${workspaceFolder}"
+      }
+    },
+    {
       "label": "Up build force recreate",
       "type": "shell",
       "command": "docker compose -f compose.yaml up --build --force-recreate",

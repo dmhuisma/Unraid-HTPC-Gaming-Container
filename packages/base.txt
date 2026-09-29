@@ -1,5 +1,6 @@
 # Container runtime and administration
 bash
+python3
 coreutils
 findutils
 grep

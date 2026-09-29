@@ -7,7 +7,7 @@ cd "$repo_root"
 printf 'Checking shell syntax...\n'
 while IFS= read -r script; do
     bash -n "$script"
-done < <(find scripts rootfs/usr -type f -exec grep -Il '^#!/.*bash' {} + | sort)
+done < <(find scripts rootfs/usr rootfs/etc/s6-overlay -type f -exec grep -Il '^#!/.*bash' {} + | sort)
 
 printf 'Checking package manifests...\n'
 manifest_entries=$(sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d' packages/*.txt | sort)
@@ -39,7 +39,7 @@ docker compose --env-file .env.example config --quiet
 
 if command -v shellcheck >/dev/null; then
     printf 'Running ShellCheck...\n'
-    mapfile -t shell_scripts < <(find scripts rootfs/usr -type f -exec grep -Il '^#!/.*bash' {} + | sort)
+    mapfile -t shell_scripts < <(find scripts rootfs/usr rootfs/etc/s6-overlay -type f -exec grep -Il '^#!/.*bash' {} + | sort)
     shellcheck "${shell_scripts[@]}"
 else
     printf 'ShellCheck not installed; skipped.\n'

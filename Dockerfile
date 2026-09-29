@@ -100,6 +100,7 @@ RUN rm -f /etc/machine-id \
       /usr/local/bin/plasma-discover \
       /usr/local/libexec/htpc-* \
       /etc/s6-overlay/s6-rc.d/*/run \
+      /etc/s6-overlay/s6-rc.d/*/finish \
       /etc/s6-overlay/s6-rc.d/*/up \
     && find /etc/s6-overlay/s6-rc.d -type f \( -name type -o -path '*/dependencies.d/*' -o -path '*/contents.d/*' \) -exec chmod 0644 {} +
 

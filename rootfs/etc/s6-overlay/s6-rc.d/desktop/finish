@@ -1,0 +1,3 @@
+#!/command/with-contenv bash
+# Also recover when the guard itself was killed rather than exiting normally.
+exec /usr/local/libexec/htpc-console-guard restore

@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""Suppress host VT keyboard delivery while the desktop reads evdev devices."""
+import array
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+STATE_DIR = Path('/var/lib/htpc-console')
+HOST_DEV = Path('/run/host-dev')
+ACTIVE_VT = Path('/sys/class/tty/tty0/active')
+KDGKBMODE = 0x4B44
+KDSKBMODE = 0x4B45
+K_OFF = 4
+
+
+def log(message):
+    print(f'[console-guard] {message}', file=sys.stderr, flush=True)
+
+
+def console_fd(tty):
+    if not re.fullmatch(r'tty[1-9][0-9]*', tty):
+        raise ValueError(f'Invalid host console: {tty!r}')
+    return os.open(HOST_DEV / tty, os.O_RDONLY | os.O_NOCTTY | os.O_CLOEXEC)
+
+
+def get_mode(fd):
+    mode = array.array('i', [0])
+    fcntl.ioctl(fd, KDGKBMODE, mode, True)
+    return mode[0]
+
+
+def set_mode(fd, mode):
+    fcntl.ioctl(fd, KDSKBMODE, mode)
+
+
+def sync_directory():
+    fd = os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def restore():
+    state_file = STATE_DIR / 'keyboard.json'
+    if not state_file.exists():
+        return
+    state = json.loads(state_file.read_text())
+    mode = state['mode']
+    if type(mode) is not int or mode not in range(4):
+        raise ValueError('Invalid saved keyboard mode; keeping recovery state')
+    fd = console_fd(state['tty'])
+    try:
+        set_mode(fd, mode)
+    finally:
+        os.close(fd)
+    state_file.unlink()
+    sync_directory()
+    log(f"Restored {state['tty']} keyboard mode {mode}")
+
+
+def suppress():
+    tty = ACTIVE_VT.read_text().strip()
+    fd = console_fd(tty)
+    try:
+        mode = get_mode(fd)
+        if mode not in range(4):
+            raise RuntimeError(f'{tty} already has disabled/unknown mode {mode}; no original mode to save')
+        temporary = STATE_DIR / 'keyboard.tmp'
+        with temporary.open('w') as stream:
+            json.dump({'tty': tty, 'mode': mode}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(STATE_DIR / 'keyboard.json')
+        sync_directory()
+        set_mode(fd, K_OFF)
+    finally:
+        os.close(fd)
+    log(f'Disabled console keyboard delivery on {tty}; evdev input remains available')
+
+
+def run(command):
+    child = None
+    deadline = None
+
+    def stop(signum, _frame):
+        nonlocal deadline
+        if deadline is None:
+            deadline = time.monotonic() + 20
+        if child is not None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGHUP, stop)
+    try:
+        restore()  # Recover a previous process/container that was killed.
+        suppress()
+        if deadline is not None:
+            return 143
+        child = subprocess.Popen(command, start_new_session=True)
+        # A shutdown signal may have arrived during Popen.
+        if deadline is not None:
+            stop(signal.SIGTERM, None)
+        while True:
+            try:
+                returncode = child.wait(timeout=0.25)
+                return returncode if returncode >= 0 else 128 - returncode
+            except subprocess.TimeoutExpired:
+                if deadline is not None and time.monotonic() >= deadline:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                    return 137
+    finally:
+        restore()
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ('run', 'restore'):
+        raise ValueError('Usage: htpc-console-guard run COMMAND [ARG ...] | restore')
+    if sys.argv[1] == 'run' and len(sys.argv) < 3:
+        raise ValueError('A desktop command is required')
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE_DIR / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Console guard is already running; stop the desktop before recovery') from None
+        if sys.argv[1] == 'restore':
+            restore()
+            return 0
+        return run(sys.argv[2:])
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as error:
+        log(f'ERROR: {error}')
+        sys.exit(1)
