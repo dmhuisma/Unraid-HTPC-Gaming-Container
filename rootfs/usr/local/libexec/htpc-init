@@ -56,6 +56,7 @@ if [[ -z $primary_group ]]; then
 fi
 
 usermod --non-unique --uid "$PUID" --gid "$primary_group" htpc
+usermod --append --groups htpc htpc
 printf 'htpc:%s\n' "$HTPC_PASSWORD" | chpasswd
 
 add_device_group() {
@@ -96,6 +97,9 @@ install -d -m 0755 -o "$PUID" -g "$PGID" \
 
 install -d -m 0700 -o "$PUID" -g "$PGID" "/run/user/${PUID}"
 install -d -m 0755 /run/htpc /run/dbus
+if [[ ! -e /run/utmp ]]; then
+    install -m 0664 -o root -g utmp /dev/null /run/utmp
+fi
 
 # The NVIDIA legacy runtime overmounts /proc/driver/nvidia. When bubblewrap
 # creates Flatpak's user and PID namespaces, the kernel then rejects its procfs

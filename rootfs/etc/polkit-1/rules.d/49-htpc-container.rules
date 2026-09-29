@@ -2,6 +2,10 @@
 // Permit its local user to manage packages without relying on logind's
 // active-session classification, which is unavailable by design.
 polkit.addRule(function(action, subject) {
+    // Input Remapper starts its reader through pkexec; logind does not mark this session active.
+    if (subject.user == "htpc" && action.id == "inputremapper") {
+        return polkit.Result.YES;
+    }
     if (subject.user == "htpc" && action.id.indexOf("org.freedesktop.packagekit.") == 0) {
         return polkit.Result.YES;
     }

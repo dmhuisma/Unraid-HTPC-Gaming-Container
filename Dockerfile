@@ -55,6 +55,8 @@ RUN dnf -y upgrade --refresh \
     && install_manifest /tmp/package-manifests/base.txt \
     && install_manifest /tmp/package-manifests/desktop.txt \
     && install_manifest /tmp/package-manifests/gaming.txt \
+    && sed -i 's@input-remapper-{UserUtils.home}@input-remapper-{UserUtils.user}@g' /usr/lib/python*/site-packages/inputremapper/gui/reader_service.py \
+    && grep -Fq 'input-remapper-{UserUtils.user}' /usr/lib/python*/site-packages/inputremapper/gui/reader_service.py \
     && install_manifest /tmp/package-manifests/audio.txt \
     && mapfile -t media_packages < <(sed -E 's/[[:space:]]*#.*$//; /^[[:space:]]*$/d' /tmp/package-manifests/media.txt) \
     && dnf -y --setopt=install_weak_deps=False install --allowerasing "${media_packages[@]}" \
