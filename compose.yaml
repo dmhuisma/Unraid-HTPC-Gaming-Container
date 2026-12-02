@@ -10,7 +10,10 @@ services:
     image: htpc-kde-bigscreen:fedora44
     runtime: nvidia-legacy
     privileged: true
-    network_mode: host
+    #network_mode: host
+    networks:
+      br0:
+        ipv4_address: 192.168.2.20
     ipc: host
     restart: unless-stopped
     stop_signal: SIGTERM
@@ -80,3 +83,8 @@ services:
 
 volumes:
   console-state:
+
+networks:
+  br0:
+    external: true
+    name: br0
