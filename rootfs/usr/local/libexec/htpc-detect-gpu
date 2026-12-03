@@ -1,0 +1,132 @@
+#!/usr/bin/bash
+# Resolve the display GPU from NVIDIA_VISIBLE_DEVICES and create stable DRM
+# nodes for it, so no host-specific /dev/dri paths have to be configured.
+#
+# Creates ${KWIN_DRM_DEVICES} and ${KWIN_RENDER_DEVICE} (default
+# /dev/dri/nvidia-card and /dev/dri/nvidia-render) and prints KEY=value lines,
+# quoted for `source`, describing the selected GPU on stdout.
+set -euo pipefail
+shopt -s nullglob
+
+log() {
+    printf '[gpu] %s\n' "$*" >&2
+}
+
+fatal() {
+    printf '[gpu] ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+# nvidia-smi reports 00000000:01:00.0; sysfs uses 0000:01:00.0.
+normalize_pci() {
+    local id=${1,,}
+    id=${id//[[:space:]]/}
+    [[ $id =~ ^([0-9a-f]+):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])$ ]] || return 1
+    printf '%04x:%s:%s.%s' "$((16#${BASH_REMATCH[1]}))" \
+        "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+}
+
+connected_outputs() {
+    local pci=$1 status_file outputs=()
+    for status_file in /sys/bus/pci/devices/"$pci"/drm/card*/card*-*/status; do
+        [[ $(< "$status_file") == connected ]] || continue
+        outputs+=("$(basename "$(dirname "$status_file")")")
+        outputs[-1]=${outputs[-1]#card*-}
+    done
+    if ((${#outputs[@]})); then
+        printf '%s' "${outputs[*]}"
+    else
+        printf 'no display connected'
+    fi
+}
+
+describe_gpus() {
+    local index uuid bus name pci
+    printf 'Available GPUs (copy one UUID into NVIDIA_VISIBLE_DEVICES):\n'
+    for gpu in "${gpus[@]}"; do
+        IFS=, read -r index uuid bus name <<< "$gpu"
+        pci=$(normalize_pci "$bus" || printf '%s' "$bus")
+        printf '  %s  %s  (PCI %s; %s)\n' "${uuid// /}" "${name# }" "$pci" "$(connected_outputs "$pci")"
+    done
+}
+
+make_node() {
+    local sysfs_dev=$1 destination=$2 major minor
+    IFS=: read -r major minor < "$sysfs_dev"
+    install -d -m 0755 "$(dirname "$destination")"
+    if [[ ! -c $destination ]] || [[ $(stat -c '%t:%T' "$destination") != "$(printf '%x:%x' "$major" "$minor")" ]]; then
+        rm -f "$destination"
+        mknod "$destination" c "$major" "$minor"
+    fi
+    chown root:video "$destination"
+    chmod 0660 "$destination"
+}
+
+command -v nvidia-smi >/dev/null \
+    || fatal "nvidia-smi is unavailable; start the container with the NVIDIA runtime (Extra Parameters: --runtime=nvidia-legacy)"
+
+mapfile -t gpus < <(nvidia-smi --query-gpu=index,uuid,pci.bus_id,name --format=csv,noheader 2>/dev/null || true)
+((${#gpus[@]})) \
+    || fatal "nvidia-smi reported no GPUs; check the Unraid NVIDIA Driver plugin and NVIDIA_VISIBLE_DEVICES"
+
+requested=${NVIDIA_VISIBLE_DEVICES:-}
+requested=${requested//[[:space:]]/}
+selected=
+
+case "${requested,,}" in
+    ''|all|void|none)
+        if ((${#gpus[@]} == 1)); then
+            selected=${gpus[0]}
+            log "NVIDIA_VISIBLE_DEVICES is '${requested:-unset}'; using the only GPU"
+        else
+            describe_gpus >&2
+            fatal "NVIDIA_VISIBLE_DEVICES must name the GPU connected to the TV when several GPUs are present"
+        fi
+        ;;
+    *,*)
+        describe_gpus >&2
+        fatal "NVIDIA_VISIBLE_DEVICES must name exactly one GPU; received '${requested}'"
+        ;;
+    *)
+        for gpu in "${gpus[@]}"; do
+            IFS=, read -r index uuid _ _ <<< "$gpu"
+            if [[ ${uuid// /} == "$requested" || ${index// /} == "$requested" ]]; then
+                selected=$gpu
+                break
+            fi
+        done
+        if [[ -z $selected ]]; then
+            describe_gpus >&2
+            fatal "GPU '${requested}' from NVIDIA_VISIBLE_DEVICES was not found"
+        fi
+        ;;
+esac
+
+IFS=, read -r _ gpu_uuid gpu_bus gpu_name <<< "$selected"
+gpu_uuid=${gpu_uuid// /}
+gpu_name=${gpu_name# }
+gpu_pci=$(normalize_pci "$gpu_bus") || fatal "could not parse PCI address '${gpu_bus}' for ${gpu_uuid}"
+
+pci_dir=/sys/bus/pci/devices/$gpu_pci
+[[ -d $pci_dir ]] || fatal "${pci_dir} is missing; the container cannot see the host's sysfs"
+
+cards=("$pci_dir"/drm/card[0-9]*)
+renders=("$pci_dir"/drm/renderD[0-9]*)
+((${#cards[@]})) \
+    || fatal "${gpu_name} (${gpu_pci}) has no DRM card; enable nvidia_drm modeset=1 on the host (see README, Host setup)"
+((${#renders[@]})) || fatal "${gpu_name} (${gpu_pci}) has no DRM render node"
+
+make_node "${cards[0]}/dev" "${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}"
+make_node "${renders[0]}/dev" "${KWIN_RENDER_DEVICE:-/dev/dri/nvidia-render}"
+
+audio_pci=${AUDIO_PCI_ID:-}
+if [[ -z $audio_pci && -d /sys/bus/pci/devices/${gpu_pci%.*}.1 ]]; then
+    audio_pci=${gpu_pci%.*}.1
+fi
+
+log "selected ${gpu_name} ${gpu_uuid} at ${gpu_pci} ($(basename "${cards[0]}"), $(basename "${renders[0]}")); outputs: $(connected_outputs "$gpu_pci")"
+
+printf 'HTPC_GPU_UUID=%q\n' "$gpu_uuid"
+printf 'HTPC_GPU_NAME=%q\n' "$gpu_name"
+printf 'GPU_PCI_ADDRESS=%q\n' "$gpu_pci"
+printf 'AUDIO_PCI_ID=%q\n' "$audio_pci"

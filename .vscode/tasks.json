@@ -4,7 +4,7 @@
     {
       "label": "Up build",
       "type": "shell",
-      "command": "docker compose -f compose.yaml up --build",
+      "command": "docker compose -f compose.yaml -f compose.build.yaml up --build",
       "problemMatcher": [],
       "group": {
         "kind": "build",
@@ -52,7 +52,7 @@
     {
       "label": "Up build force recreate",
       "type": "shell",
-      "command": "docker compose -f compose.yaml up --build --force-recreate",
+      "command": "docker compose -f compose.yaml -f compose.build.yaml up --build --force-recreate",
       "problemMatcher": [],
       "group": {
         "kind": "build",

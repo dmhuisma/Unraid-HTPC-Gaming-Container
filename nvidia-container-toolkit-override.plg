@@ -2,14 +2,18 @@
 
 <!DOCTYPE PLUGIN [
 <!ENTITY name "nvidia-container-toolkit-override">
-<!ENTITY version "2026.09.03.1">
+<!ENTITY version "2026.12.01">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/nvidia-container-toolkit-override.plg">
 <!ENTITY plugin "/boot/config/plugins/&name;">
 <!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
 ]>
 
-<PLUGIN name="&name;" author="local" version="&version;" min="6.12.0">
+<PLUGIN name="&name;" author="dmhuisma" version="&version;" pluginURL="&pluginURL;" support="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues" min="6.12.0">
 
 <CHANGES>
+###2026.12.01
+- Publish from GitHub with pluginURL so Unraid can check for updates
+
 ###2026.09.03.1
 - Register the mode-specific nvidia-legacy runtime with Docker
 - Reload Docker's runtime configuration without restarting containers

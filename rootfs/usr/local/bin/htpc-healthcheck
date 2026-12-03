@@ -6,6 +6,11 @@ source /run/htpc/runtime.env 2>/dev/null || {
     exit 1
 }
 
+if [[ ${HTPC_MODE:-normal} == recovery ]]; then
+    printf 'recovery mode: desktop intentionally stopped\n'
+    exit 0
+fi
+
 export XDG_RUNTIME_DIR="/run/user/${PUID}"
 drm_card=${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}
 failed=0
@@ -46,7 +51,7 @@ fi
 
 
 if ! nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null \
-    | grep -Fxq "${HTPC_GPU_UUID:-${NVIDIA_VISIBLE_DEVICES:-}}"; then
+    | grep -Fxq "${HTPC_GPU_UUID:-}"; then
     printf 'requested NVIDIA GPU is unavailable\n' >&2
     failed=1
 fi

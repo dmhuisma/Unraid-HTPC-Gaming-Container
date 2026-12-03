@@ -1,8 +1,14 @@
 #!/usr/bin/bash
 set -uo pipefail
 
-audio_pci=${AUDIO_PCI_ID:-0000:01:00.1}
+# htpc-init writes the AUDIO_PCI_ID it derived from the selected GPU.
+source /run/htpc/runtime.env 2>/dev/null || true
+audio_pci=${AUDIO_PCI_ID:-}
 audio_override=${AUDIO_SINK:-}
+if [[ -z $audio_pci && -z $audio_override ]]; then
+    printf '[audio] no AUDIO_SINK or GPU audio device; leaving output selection to WirePlumber\n'
+    exit 0
+fi
 last_sink=
 attempt=0
 

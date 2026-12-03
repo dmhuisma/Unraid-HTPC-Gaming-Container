@@ -1,2 +1,7 @@
 #!/command/with-contenv bash
+source /run/htpc/runtime.env
+if [[ ${HTPC_MODE:-normal} == recovery ]]; then
+    printf '[desktop] HTPC_MODE=recovery; not starting the desktop\n' >&2
+    exec sleep infinity
+fi
 exec /usr/local/libexec/htpc-console-guard run /usr/local/libexec/htpc-session

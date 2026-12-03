@@ -25,7 +25,8 @@ normalize_bool() {
 
 PUID=${PUID:-99}
 PGID=${PGID:-100}
-HTPC_PASSWORD=${HTPC_PASSWORD:-htpc}
+HTPC_PASSWORD=${HTPC_PASSWORD:-}
+HTPC_MODE=${HTPC_MODE:-normal}
 SESSION=${SESSION:-bigscreen}
 PRIMARY_DISPLAY=${PRIMARY_DISPLAY:-}
 STEAM_PRELOAD=$(normalize_bool "${STEAM_PRELOAD:-true}") \
@@ -39,6 +40,20 @@ trap cleanup EXIT
 
 require_uint PUID "$PUID"
 require_uint PGID "$PGID"
+
+[[ -n $HTPC_PASSWORD ]] \
+    || fatal "HTPC_PASSWORD is empty; set a password for the desktop account in the container settings"
+
+case "$HTPC_MODE" in
+    normal|recovery) ;;
+    *) fatal "HTPC_MODE must be 'normal' or 'recovery'; received '${HTPC_MODE}'" ;;
+esac
+
+# Every piece of persistent state lives under /config. Refuse to start without
+# it so settings, saves and Steam data are never written into the image layer
+# and lost on the next update.
+mountpoint --quiet /config \
+    || fatal "/config is not mapped; map an appdata folder such as /mnt/user/appdata/htpc to /config"
 
 case "$SESSION" in
     bigscreen|plasma) ;;
@@ -71,6 +86,74 @@ add_device_group() {
     usermod --append --groups "$group_name" htpc
 }
 
+# /config layout: home/ (the desktop account), xow/ (Xbox adapter firmware,
+# reached through the /var/lib/xow symlink) and console/ (host console
+# keyboard recovery state, reached through /var/lib/htpc-console).
+install -d -m 0755 -o "$PUID" -g "$PGID" /config/home
+install -d -m 0755 /config/xow
+install -d -m 0700 /config/console
+
+# A bind mount rather than a symlink keeps $HOME a real directory for Steam
+# and Flatpak's sandbox. Skip it when /home/htpc is mapped directly.
+if ! mountpoint --quiet /home/htpc; then
+    mount --bind /config/home /home/htpc
+fi
+chown "$PUID:$PGID" /home/htpc
+chmod 0755 /home/htpc
+# Create the skeleton as the desktop user before any root service (such as
+# flatpak-bootstrap) can create these parents as root, including in recovery.
+install -d -m 0755 -o "$PUID" -g "$PGID" \
+    /home/htpc/.cache \
+    /home/htpc/.config \
+    /home/htpc/.config/autostart \
+    /home/htpc/.local \
+    /home/htpc/.local/share \
+    /home/htpc/.local/state \
+    /home/htpc/.steam \
+    /home/htpc/.steam/root
+
+if ! mountpoint --quiet /run/user; then
+    mount -t tmpfs -o rw,nosuid,nodev,mode=0755,size=64m tmpfs /run/user
+fi
+install -d -m 0700 -o "$PUID" -g "$PGID" "/run/user/${PUID}"
+install -d -m 0755 /run/htpc /run/dbus
+if [[ ! -e /run/utmp ]]; then
+    install -m 0664 -o root -g utmp /dev/null /run/utmp
+fi
+
+if [[ $HTPC_MODE == recovery ]]; then
+    log "HTPC_MODE=recovery: restoring the host console keyboard; the desktop will not start"
+    /usr/local/libexec/htpc-console-guard restore \
+        || log "WARN: console keyboard restore failed; see the [console-guard] message above"
+    cat > /run/htpc/runtime.env <<EOF
+HTPC_MODE=recovery
+PUID=${PUID}
+PGID=${PGID}
+SESSION=${SESSION}
+STEAM_PRELOAD=${STEAM_PRELOAD}
+SYSTEM_BRIDGE_ENABLED=false
+PRIMARY_DISPLAY=${PRIMARY_DISPLAY}
+XDG_RUNTIME_DIR=/run/user/${PUID}
+EOF
+    chmod 0644 /run/htpc/runtime.env
+    log "recovery mode is idle; use the container Console to troubleshoot, then set HTPC_MODE=normal"
+    exit 0
+fi
+
+preflight_strict=$(normalize_bool "${PREFLIGHT_STRICT:-true}") \
+    || fatal "PREFLIGHT_STRICT must be true or false"
+HTPC_GPU_UUID=
+HTPC_GPU_NAME=
+GPU_PCI_ADDRESS=
+if gpu_env=$(/usr/local/libexec/htpc-detect-gpu); then
+    eval "$gpu_env"
+elif [[ $preflight_strict == true ]]; then
+    fatal "could not select the display GPU; see the [gpu] messages above"
+else
+    log "WARN: could not select the display GPU; continuing because PREFLIGHT_STRICT=false"
+fi
+export HTPC_GPU_UUID HTPC_GPU_NAME GPU_PCI_ADDRESS AUDIO_PCI_ID
+
 shopt -s nullglob
 device_index=0
 for device_path in \
@@ -82,24 +165,6 @@ for device_path in \
     add_device_group "device-${device_index}" "$device_path"
     device_index=$((device_index + 1))
 done
-
-install -d -m 0755 -o "$PUID" -g "$PGID" /home/htpc
-install -d -m 0755 -o "$PUID" -g "$PGID" \
-    /home/htpc/.cache \
-    /home/htpc/.config \
-    /home/htpc/.config/autostart \
-    /home/htpc/.local \
-    /home/htpc/.local/share \
-    /home/htpc/.local/state \
-    /home/htpc/.steam \
-    /home/htpc/.steam/root \
-    /mnt/games
-
-install -d -m 0700 -o "$PUID" -g "$PGID" "/run/user/${PUID}"
-install -d -m 0755 /run/htpc /run/dbus
-if [[ ! -e /run/utmp ]]; then
-    install -m 0664 -o root -g utmp /dev/null /run/utmp
-fi
 
 # The NVIDIA legacy runtime overmounts /proc/driver/nvidia. When bubblewrap
 # creates Flatpak's user and PID namespaces, the kernel then rejects its procfs
@@ -192,7 +257,9 @@ else
     rm -f "$system_bridge_autostart_file"
 fi
 
-cat > /run/htpc/runtime.env <<EOF
+{
+    cat <<EOF
+HTPC_MODE=normal
 PUID=${PUID}
 PGID=${PGID}
 SESSION=${SESSION}
@@ -201,7 +268,12 @@ SYSTEM_BRIDGE_ENABLED=${system_bridge_enabled}
 PRIMARY_DISPLAY=${PRIMARY_DISPLAY}
 XDG_RUNTIME_DIR=/run/user/${PUID}
 EOF
+    printf 'HTPC_GPU_UUID=%q\n' "$HTPC_GPU_UUID"
+    printf 'HTPC_GPU_NAME=%q\n' "$HTPC_GPU_NAME"
+    printf 'GPU_PCI_ADDRESS=%q\n' "$GPU_PCI_ADDRESS"
+    printf 'AUDIO_PCI_ID=%q\n' "${AUDIO_PCI_ID:-}"
+} > /run/htpc/runtime.env
 chmod 0644 /run/htpc/runtime.env
 
-log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, system_bridge=${system_bridge_enabled}, primary_display=${PRIMARY_DISPLAY:-auto}"
+log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, system_bridge=${system_bridge_enabled}, primary_display=${PRIMARY_DISPLAY:-auto}, gpu=${HTPC_GPU_UUID:-none}"
 /usr/local/libexec/htpc-preflight

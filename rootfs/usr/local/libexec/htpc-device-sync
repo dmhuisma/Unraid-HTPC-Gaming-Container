@@ -27,9 +27,7 @@ while true; do
         mirror_character_device "$source" "/dev/$(basename "$source")"
     done
 
-    for name in uinput; do
-        mirror_character_device "$source_root/$name" "/dev/$name"
-    done
+    mirror_character_device "$source_root/uinput" /dev/uinput
 
     for destination in /dev/hidraw*; do
         [[ -e "$source_root/$(basename "$destination")" ]] || rm -f "$destination"

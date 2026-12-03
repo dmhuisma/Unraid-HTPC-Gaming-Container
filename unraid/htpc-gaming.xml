@@ -1,0 +1,61 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>HTPC-Gaming</Name>
+  <Repository>ghcr.io/dmhuisma/unraid-htpc-gaming-container:latest</Repository>
+  <Registry>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/pkgs/container/unraid-htpc-gaming-container</Registry>
+  <Network>host</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Support>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues</Support>
+  <Project>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container</Project>
+  <ReadMe>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container#readme</ReadMe>
+  <Overview>Turn the TV connected to your Unraid server's NVIDIA GPU into a living-room gaming and media PC. The container drives the GPU's HDMI output directly with KDE Plasma Bigscreen (a TV-friendly home screen) or the full KDE Plasma desktop, and includes Steam with Big Picture and Proton, Lutris, Wine, Gamescope, MangoHud, Firefox, Haruna/MPV, Flatpak apps through Discover, wired and Xbox Wireless Adapter controllers, and an optional Home Assistant System Bridge.
+
+This is an AI-assisted project; use it at your own risk.
+
+Before installing, set up the host (details in the README):
+- NVIDIA Driver plugin, with nvidia_drm modeset enabled and 'nvidia-modprobe -m' run at boot.
+- NVIDIA Container Toolkit override plugin, which provides the nvidia-legacy runtime that Steam's 32-bit games need. Install it from Plugins > Install Plugin with the URL in the README.
+- Uinput plugin (Steam Input and Xbox controllers) and, for sound, the Sound Driver plugin with a USB audio device.
+- Turn the TV on first. The GPU's display cannot be used by a VM or another desktop at the same time; other containers can still use the GPU for transcoding.
+
+Fill in the GPU UUID (shown on the NVIDIA Driver plugin page) and a desktop password, then apply. When the desktop appears, sign in to Steam. To give Steam or emulators a games or ROMs share, click Add another Path, map e.g. /mnt/user/games to /mnt/games, then add /mnt/games as a library in Steam > Settings > Storage. For the Xbox Wireless Adapter, open this container's Console once and run xbox-wireless-setup.
+
+Network: host networking is the default so Steam Remote Play and Home Assistant discovery work. To give the container its own LAN address instead (for example, when Home Assistant's KDE Connect integration on the same server already uses the KDE Connect ports), switch Network Type to br0 and set a fixed IP.
+
+Why privileged: the container takes over a physical display, reads controllers and keyboards as they are plugged in, and switches off the Unraid console keyboard while the desktop runs.</Overview>
+  <Category>MediaApp:Video Other:</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/unraid/htpc-gaming.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/unraid/icon.png</Icon>
+  <ExtraParams>--runtime=nvidia-legacy --ipc=host --shm-size=8g --ulimit rtprio=95 --ulimit memlock=-1 --ulimit nofile=524288:524288 --stop-timeout=30</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>NVIDIA Driver plugin (nvidia_drm modeset enabled), the NVIDIA Container Toolkit override plugin for the nvidia-legacy runtime (https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container#host-setup), the Uinput plugin, and an NVIDIA GPU connected to a TV or monitor. For sound: the Sound Driver plugin and a USB audio device.</Requires>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/htpc" Mode="rw" Description="All persistent data: home (settings, saves, Steam and Flatpak apps), xow (Xbox adapter firmware) and console (keyboard recovery state)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/htpc</Config>
+  <Config Name="GPU UUID" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="UUID of the GPU connected to the TV, e.g. GPU-xxxxxxxx-xxxx-.... Copy it from Settings > Nvidia Driver, or run nvidia-smi -L. The display, render node and HDMI audio device are detected from it." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Desktop password" Target="HTPC_PASSWORD" Default="" Mode="" Description="Password for the desktop account 'htpc'. Also used for sudo inside the container." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Session" Target="SESSION" Default="bigscreen|plasma" Mode="" Description="bigscreen: TV home screen with Steam Big Picture. plasma: standard KDE desktop." Type="Variable" Display="always" Required="true" Mask="false">bigscreen</Config>
+  <Config Name="Keyboard layout" Target="KEYBOARD_LAYOUT" Default="us" Mode="" Description="XKB keyboard layout, e.g. us, gb, de, fr." Type="Variable" Display="always" Required="false" Mask="false">us</Config>
+  <Config Name="Steam at startup" Target="STEAM_PRELOAD" Default="true|false" Mode="" Description="Start Steam minimized when the desktop starts (Big Picture in bigscreen, desktop mode in plasma)." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Primary display" Target="PRIMARY_DISPLAY" Default="" Mode="" Description="Leave empty for automatic. Otherwise a connector name such as HDMI-A-1; connected outputs are listed in the container log at start ([gpu] line)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Audio sink" Target="AUDIO_SINK" Default="" Mode="" Description="Optional PipeWire sink to keep selected, e.g. alsa_output.usb-.... In the desktop's Konsole run: pactl list short sinks." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Audio PCI device" Target="AUDIO_PCI_ID" Default="" Mode="" Description="Leave empty to use the selected GPU's HDMI audio. Set a PCI address to prefer another audio device. Ignored when Audio sink is set." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="System Bridge token" Target="SYSTEM_BRIDGE_TOKEN" Default="" Mode="" Description="Home Assistant System Bridge API token. Leave empty to keep System Bridge off. Listens on port 9170." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Strict preflight" Target="PREFLIGHT_STRICT" Default="true|false" Mode="" Description="true: stop with a log message when a host prerequisite is missing. false: start anyway (diagnostics only)." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Mode" Target="HTPC_MODE" Default="normal|recovery" Mode="" Description="recovery: restore the Unraid console keyboard and keep the container idle without starting the desktop, for troubleshooting from the Console." Type="Variable" Display="advanced" Required="false" Mask="false">normal</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Owner of files in Appdata. 99 is Unraid's nobody." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group of files in Appdata. 100 is Unraid's users." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="LANG" Target="LANG" Default="en_US.UTF-8" Mode="" Description="Locale." Type="Variable" Display="advanced" Required="false" Mask="false">en_US.UTF-8</Config>
+  <Config Name="LANGUAGE" Target="LANGUAGE" Default="en_US:en" Mode="" Description="Language priority list." Type="Variable" Display="advanced" Required="false" Mask="false">en_US:en</Config>
+  <Config Name="LC_ALL" Target="LC_ALL" Default="en_US.UTF-8" Mode="" Description="Locale override for all categories." Type="Variable" Display="advanced" Required="false" Mask="false">en_US.UTF-8</Config>
+  <Config Name="NVIDIA driver capabilities" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="Leave as all; the desktop needs graphics, display, video and compute." Type="Variable" Display="advanced" Required="true" Mask="false">all</Config>
+  <Config Name="Input devices" Target="/dev/input" Default="/dev/input" Mode="rw" Description="Keyboards, mice and controllers, including hot-plugged ones." Type="Path" Display="advanced" Required="true" Mask="false">/dev/input</Config>
+  <Config Name="USB bus" Target="/dev/bus/usb" Default="/dev/bus/usb" Mode="rw" Description="USB access for the Xbox Wireless Adapter." Type="Path" Display="advanced" Required="true" Mask="false">/dev/bus/usb</Config>
+  <Config Name="Sound devices" Target="/dev/snd" Default="/dev/snd" Mode="rw" Description="ALSA sound devices, including hot-plugged USB audio." Type="Path" Display="advanced" Required="true" Mask="false">/dev/snd</Config>
+  <Config Name="Host devices (read-only)" Target="/run/host-dev" Default="/dev" Mode="ro" Description="Read-only view of the host's /dev for hot-plugged hidraw and uinput devices and the console keyboard guard." Type="Path" Display="advanced" Required="true" Mask="false">/dev</Config>
+  <Config Name="udev database (read-only)" Target="/run/udev" Default="/run/udev" Mode="ro" Description="Lets the desktop identify input devices." Type="Path" Display="advanced" Required="true" Mask="false">/run/udev</Config>
+</Container>

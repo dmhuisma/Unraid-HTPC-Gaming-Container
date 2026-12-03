@@ -4,6 +4,7 @@ set -uo pipefail
 source /run/htpc/runtime.env 2>/dev/null || true
 runtime_dir=${XDG_RUNTIME_DIR:-/run/user/${PUID:-99}}
 
+printf 'Mode:             %s\n' "${HTPC_MODE:-unknown}"
 printf 'Session:          %s\n' "${SESSION:-unknown}"
 printf 'Steam preload:    %s\n' "${STEAM_PRELOAD:-unknown}"
 printf 'Desktop UID/GID:  %s/%s\n' "${PUID:-unknown}" "${PGID:-unknown}"
@@ -13,8 +14,14 @@ printf 'Wayland socket:   '
 [[ -S ${runtime_dir}/wayland-0 ]] && printf 'ready\n' || printf 'missing\n'
 
 printf 'GPU:              '
-nvidia-smi --query-gpu=name,uuid,driver_version --format=csv,noheader 2>/dev/null \
-    || printf 'unavailable\n'
+if [[ -n ${HTPC_GPU_UUID:-} ]]; then
+    nvidia-smi --query-gpu=name,uuid,driver_version --format=csv,noheader -i "$HTPC_GPU_UUID" 2>/dev/null \
+        || printf 'unavailable\n'
+else
+    printf 'not selected\n'
+fi
+printf 'GPU PCI address:  %s\n' "${GPU_PCI_ADDRESS:-unknown}"
+printf 'Audio PCI device: %s\n' "${AUDIO_PCI_ID:-none}"
 
 printf 'Audio output:     '
 if [[ -s /run/htpc/audio-sink ]]; then

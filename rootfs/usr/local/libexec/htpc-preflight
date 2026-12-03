@@ -17,27 +17,27 @@ fail() {
 }
 
 drm_card=${KWIN_DRM_DEVICES:-/dev/dri/nvidia-card}
-gpu_uuid=${HTPC_GPU_UUID:-${NVIDIA_VISIBLE_DEVICES:-}}
+gpu_uuid=${HTPC_GPU_UUID:-}
 primary_display=${PRIMARY_DISPLAY:-}
 
 if [[ -c $drm_card ]]; then
     pass "DRM card is available at ${drm_card}"
 else
-    fail "${drm_card} is not a character device; check DRM_CARD_PATH"
+    fail "${drm_card} is not a character device; GPU detection failed (see the [gpu] messages above) or nvidia_drm modeset is off"
 fi
 
 if [[ -r /sys/module/nvidia_drm/parameters/modeset ]] \
     && [[ $(< /sys/module/nvidia_drm/parameters/modeset) == Y ]]; then
     pass "nvidia_drm modesetting is enabled"
 else
-    fail "nvidia_drm modesetting is not enabled on the host"
+    fail "nvidia_drm modesetting is not enabled on the host; see README, Host setup (nvidia_drm modeset=1)"
 fi
 
 if [[ -c /dev/nvidia-modeset ]]; then
     pass "NVIDIA modeset device is available"
     modeset_device_ready=true
 else
-    fail "/dev/nvidia-modeset is missing; run 'nvidia-modprobe -m' on the host after loading the NVIDIA driver"
+    fail "/dev/nvidia-modeset is missing; add 'nvidia-modprobe -m' to /boot/config/go on the Unraid host (README, Host setup) and run it once now"
     modeset_device_ready=false
 fi
 
@@ -45,19 +45,19 @@ if command -v nvidia-smi >/dev/null \
     && nvidia-smi --query-gpu=uuid --format=csv,noheader | grep -Fxq "$gpu_uuid"; then
     pass "NVIDIA runtime exposed ${gpu_uuid}"
 else
-    fail "NVIDIA runtime did not expose requested GPU ${gpu_uuid:-<unset>}"
+    fail "NVIDIA runtime did not expose requested GPU ${gpu_uuid:-<unset>}; check NVIDIA_VISIBLE_DEVICES and Extra Parameters --runtime=nvidia-legacy"
 fi
 ldconfig_cache=$(ldconfig -p 2>/dev/null || true)
 if grep -Fq "libGLX_nvidia.so.0 (libc6,x86-64)" <<<"$ldconfig_cache"; then
     pass "NVIDIA native graphics libraries are injected"
 else
-    fail "NVIDIA native graphics libraries are missing; verify the graphics/display runtime capabilities"
+    fail "NVIDIA native graphics libraries are missing; set NVIDIA_DRIVER_CAPABILITIES=all and use --runtime=nvidia-legacy"
 fi
 
 if grep -Fq "libGLX_nvidia.so.0 (libc6)" <<<"$ldconfig_cache"; then
     pass "NVIDIA 32-bit compatibility libraries are injected"
 else
-    fail "NVIDIA compat32 libraries are missing; force NVIDIA Container Toolkit legacy mode (JIT-CDI does not inject them on this host)"
+    fail "NVIDIA compat32 libraries are missing; install the NVIDIA Container Toolkit override plugin and use Extra Parameters --runtime=nvidia-legacy (README, Host setup)"
 fi
 
 nvidia_icd=/etc/vulkan/icd.d/nvidia_icd.json
@@ -133,19 +133,19 @@ fi
 if [[ -c /run/host-dev/uinput || -c /dev/uinput ]]; then
     pass "uinput is available for Steam Input and Xbox Wireless"
 else
-    fail "uinput is absent; run scripts/setup-controller-host.sh on the host"
+    fail "uinput is absent; install the Uinput plugin or load uinput at boot (README, Host setup)"
 fi
 
 if [[ -d /dev/bus/usb ]]; then
     pass "USB bus is exposed for the Xbox Wireless Adapter"
 else
-    fail "/dev/bus/usb is not mounted into the container"
+    fail "/dev/bus/usb is not mapped into the container; restore the USB bus path from the template"
 fi
 
 if [[ -s /var/lib/xow/xow_dongle.bin ]]; then
     pass "Xbox Wireless Adapter firmware is installed"
 else
-    warn "Xbox Wireless Adapter firmware is not installed; run xbox-wireless-setup once"
+    warn "Xbox Wireless Adapter firmware is not installed; open the container Console and run xbox-wireless-setup once"
 fi
 
 if ((failures)); then

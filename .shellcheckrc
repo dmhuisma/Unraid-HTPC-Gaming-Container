@@ -1,0 +1,5 @@
+# s6 services use '#!/command/with-contenv bash'; every script here is bash.
+shell=bash
+# SC1091: /run/htpc/runtime.env is generated at container start.
+# SC2317: functions invoked only through traps look unreachable.
+disable=SC1091,SC2317

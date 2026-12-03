@@ -35,7 +35,9 @@ while IFS= read -r dependency; do
 done < <(find "$s6_source" -path '*/dependencies.d/*' -type f | sort)
 
 printf 'Checking Compose rendering...\n'
-docker compose --env-file .env.example config --quiet
+# Required values are blank in .env.example; supply placeholders for rendering.
+HTPC_PASSWORD=validate NVIDIA_VISIBLE_DEVICES=GPU-validate \
+    docker compose --env-file .env.example -f compose.yaml -f compose.build.yaml config --quiet
 
 if command -v shellcheck >/dev/null; then
     printf 'Running ShellCheck...\n'
@@ -54,7 +56,8 @@ fi
 
 if [[ ${1:-} == --build ]]; then
     printf 'Building image...\n'
-    docker compose --env-file .env.example build
+    HTPC_PASSWORD=validate NVIDIA_VISIBLE_DEVICES=GPU-validate \
+        docker compose --env-file .env.example -f compose.yaml -f compose.build.yaml build
 fi
 
 printf 'Validation passed.\n'

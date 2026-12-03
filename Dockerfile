@@ -29,8 +29,13 @@ ARG GAME_DEVICES_UDEV_COMMIT=aaaf684043b33a330630335a3782b02ecf87a52e
 ARG SYSTEM_BRIDGE_VERSION=5.6.6
 ARG SYSTEM_BRIDGE_RPM_SHA256=d92bdd35bc95621ebcf10b597ab092e3684c8a4f3cc867f452bdc858ddac8f8d
 
-LABEL org.opencontainers.image.title="Fedora KDE Bigscreen Gaming Container" \
-      org.opencontainers.image.description="KDE Plasma Bigscreen and Steam on a physical NVIDIA Wayland display" \
+ARG IMAGE_VERSION=dev
+
+LABEL org.opencontainers.image.title="HTPC-Gaming" \
+      org.opencontainers.image.description="KDE Plasma Bigscreen and Steam on a physical NVIDIA Wayland display, for Unraid" \
+      org.opencontainers.image.source="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container" \
+      org.opencontainers.image.url="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.base.name="docker.io/library/fedora:${FEDORA_VERSION}"
 
 COPY packages/ /tmp/package-manifests/
@@ -84,7 +89,7 @@ RUN dnf -y upgrade --refresh \
     && tar -C / -Jxpf /tmp/s6-overlay-x86_64.tar.xz \
     && groupadd --gid 1000 htpc \
     && useradd --uid 1000 --gid 1000 --groups audio,video,input --create-home --shell /bin/bash htpc \
-    && printf 'htpc ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/htpc \
+    && printf 'htpc ALL=(ALL) ALL\n' > /etc/sudoers.d/htpc \
     && chmod 0440 /etc/sudoers.d/htpc \
     && printf '[General]\nsystemdBoot=false\n' > /etc/xdg/startkderc \
     && truncate --size 0 /etc/machine-id \
@@ -93,7 +98,14 @@ RUN dnf -y upgrade --refresh \
 
 COPY rootfs/ /
 
+# All persistent state lives under the single /config appdata mount. xow's
+# firmware path is compiled in and the console guard's state path is fixed,
+# so point both at /config. /home/htpc is bind-mounted from /config/home by
+# htpc-init.
 RUN rm -f /etc/machine-id \
+    && rm -rf /var/lib/xow /var/lib/htpc-console \
+    && ln -s /config/xow /var/lib/xow \
+    && ln -s /config/console /var/lib/htpc-console \
     && chmod 0755 \
       /usr/local/bin/htpc-healthcheck \
       /usr/local/bin/htpc-status \
@@ -107,30 +119,26 @@ RUN rm -f /etc/machine-id \
 ENV HOME=/home/htpc \
     USER=htpc \
     LOGNAME=htpc \
-    HTPC_PASSWORD=htpc \
+    HTPC_MODE=normal \
     SESSION=bigscreen \
     STEAM_PRELOAD=true \
     PRIMARY_DISPLAY= \
     PUID=99 \
     PGID=100 \
-    TZ=America/New_York \
+    TZ=UTC \
     LANG=en_US.UTF-8 \
     LANGUAGE=en_US:en \
     LC_ALL=en_US.UTF-8 \
     KEYBOARD_LAYOUT=us \
-    AUDIO_PCI_ID=0000:01:00.1 \
+    AUDIO_PCI_ID= \
     AUDIO_SINK= \
     SYSTEM_BRIDGE_TOKEN= \
-    HTPC_GPU_UUID=GPU-79a21967-a7ad-e891-441e-70842dce4c75 \
     NVIDIA_DRIVER_CAPABILITIES=all \
     KWIN_DRM_DEVICES=/dev/dri/nvidia-card \
     KWIN_RENDER_DEVICE=/dev/dri/nvidia-render \
-    XDG_RUNTIME_DIR=/run/user/99 \
     S6_CMD_WAIT_FOR_SERVICES_MAXTIME=0 \
     S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
     S6_VERBOSITY=1
-
-VOLUME ["/home/htpc", "/mnt/games"]
 
 HEALTHCHECK --interval=15s --timeout=10s --start-period=90s --retries=4 \
     CMD ["/usr/local/bin/htpc-healthcheck"]

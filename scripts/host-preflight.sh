@@ -34,9 +34,22 @@ read_env() {
     printf '%s' "${value:-$fallback}"
 }
 
-gpu_uuid=$(read_env NVIDIA_VISIBLE_DEVICES GPU-79a21967-a7ad-e891-441e-70842dce4c75)
-drm_card_path=$(read_env DRM_CARD_PATH /dev/dri/by-path/pci-0000:01:00.0-card)
-drm_render_path=$(read_env DRM_RENDER_PATH /dev/dri/by-path/pci-0000:01:00.0-render)
+gpu_uuid=$(read_env NVIDIA_VISIBLE_DEVICES '')
+if [[ -z $gpu_uuid || ${gpu_uuid,,} == all ]] && command -v nvidia-smi >/dev/null; then
+    mapfile -t all_gpu_uuids < <(nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null)
+    ((${#all_gpu_uuids[@]} == 1)) && gpu_uuid=${all_gpu_uuids[0]}
+fi
+
+# Derive the DRM nodes from the GPU's PCI address, as the container does.
+gpu_pci=
+if [[ -n $gpu_uuid ]] && command -v nvidia-smi >/dev/null; then
+    gpu_bus=$(nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader -i "$gpu_uuid" 2>/dev/null | head -n1)
+    gpu_bus=${gpu_bus,,}
+    [[ $gpu_bus =~ ^[0-9a-f]+:([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$ ]] \
+        && gpu_pci="0000:${BASH_REMATCH[1]}"
+fi
+drm_card_path=/dev/dri/by-path/pci-${gpu_pci:-unknown}-card
+drm_render_path=/dev/dri/by-path/pci-${gpu_pci:-unknown}-render
 
 printf 'HTPC container host preflight\n'
 printf 'Configuration: %s\n\n' "$env_file"
@@ -112,11 +125,12 @@ runtime_mode=$(awk '
         exit
     }
 ' "$runtime_config" 2>/dev/null || true)
-if [[ $runtime_mode == legacy ]]; then
-    pass "NVIDIA Container Toolkit uses legacy mode for compat32 injection"
+if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia-legacy"'; then
+    pass "Docker has the nvidia-legacy runtime used for compat32 injection"
+elif [[ $runtime_mode == legacy ]]; then
+    warn "Docker lacks the nvidia-legacy runtime, but the global toolkit mode is legacy; use --runtime=nvidia instead of --runtime=nvidia-legacy"
 else
-    fail "NVIDIA Container Toolkit mode is ${runtime_mode:-auto/default}; Steam requires legacy mode for compat32 injection on this host"
-    printf "      Run: nvidia-ctk config --config-file=%s --in-place --set nvidia-container-runtime.mode=legacy\n" "$runtime_config" >&2
+    fail "Docker lacks the nvidia-legacy runtime that Steam needs for 32-bit NVIDIA libraries; install the NVIDIA Container Toolkit override plugin (README, Host setup)"
 fi
 
 if [[ -c $drm_card_path ]]; then
@@ -191,13 +205,13 @@ fi
 if [[ -c /dev/uinput ]]; then
     pass "/dev/uinput is available"
 else
-    warn "/dev/uinput is absent; run scripts/setup-controller-host.sh as root"
+    warn "/dev/uinput is absent; see README, Host setup (uinput/xpad/mt76x2u)"
 fi
 
 if [[ -d /sys/module/xpad ]]; then
     pass "xpad is loaded for wired Xbox controllers"
 else
-    warn "xpad is not loaded; run scripts/setup-controller-host.sh as root"
+    warn "xpad is not loaded; see README, Host setup (uinput/xpad/mt76x2u)"
 fi
 
 xbox_dongles=0
@@ -219,20 +233,22 @@ for usb_device in /sys/bus/usb/devices/*; do
 done
 
 if ((xbox_dongles)) && [[ -d /sys/module/mt76x2u ]]; then
-    fail "mt76x2u is loaded and can reclaim the Xbox Wireless Adapter; run scripts/setup-controller-host.sh as root, then reconnect the adapter"
+    fail "mt76x2u is loaded and can reclaim the Xbox Wireless Adapter; see README, Host setup (uinput/xpad/mt76x2u), then reconnect the adapter"
 elif ((xbox_dongle_conflicts)); then
-    fail "an Xbox Wireless Adapter is claimed by mt76x2u; run scripts/setup-controller-host.sh as root, then reconnect the adapter"
+    fail "an Xbox Wireless Adapter is claimed by mt76x2u; see README, Host setup (uinput/xpad/mt76x2u), then reconnect the adapter"
 elif ((xbox_dongles)); then
     pass "Xbox Wireless Adapter is free for the container's xow driver"
 else
     pass "no Xbox Wireless Adapter is connected; hot-plug is supported"
 fi
 
-if command -v docker >/dev/null \
+if [[ $compose_env_file != "$env_file" ]]; then
+    warn "skipped the Compose check until .env exists (Unraid template users can ignore this)"
+elif command -v docker >/dev/null \
     && docker compose -f "${repo_root}/compose.yaml" --env-file "${compose_env_file}" config --quiet 2>/dev/null; then
     pass "Compose configuration is valid"
 else
-    fail "Compose configuration is invalid"
+    fail "Compose configuration is invalid; HTPC_PASSWORD and NVIDIA_VISIBLE_DEVICES are required"
 fi
 
 printf '\nResult: %d error(s), %d warning(s)\n' "$failures" "$warnings"

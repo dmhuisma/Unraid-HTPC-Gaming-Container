@@ -1,0 +1,10 @@
+# Development override: build the image from this checkout instead of
+# pulling it from GHCR.
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  htpc:
+    image: htpc-gaming:dev
+    build:
+      context: .
+      args:
+        FEDORA_VERSION: "44"

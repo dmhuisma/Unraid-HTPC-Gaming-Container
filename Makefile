@@ -1,4 +1,6 @@
-.PHONY: validate build preflight up down logs status shell
+.PHONY: validate build preflight up up-dev down logs status shell
+
+DEV_COMPOSE = docker compose -f compose.yaml -f compose.build.yaml
 
 validate:
 	./scripts/validate.sh
@@ -9,8 +11,14 @@ build:
 preflight:
 	./scripts/host-preflight.sh
 
+# Run the published GHCR image.
 up:
-	docker compose up -d --build
+	docker compose pull
+	docker compose up -d
+
+# Build from this checkout and run it.
+up-dev:
+	$(DEV_COMPOSE) up -d --build
 
 down:
 	docker compose down
@@ -23,4 +31,3 @@ status:
 
 shell:
 	docker compose exec htpc bash
-
