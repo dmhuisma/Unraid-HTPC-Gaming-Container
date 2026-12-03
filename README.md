@@ -86,15 +86,15 @@ If you have a checkout of this repository on the server, `scripts/setup-controll
 
 ### 4. Sound (optional)
 
-Stock Unraid has no HDMI or USB audio drivers, and the older Sound Driver plugin is no longer maintained. Remove it if it is installed (**Plugins > Installed Plugins**), then in **Plugins > Install Plugin** paste this URL and click Install:
+Unraid before 7.4.1 has no HDMI or USB audio drivers. Unraid 7.4.1 and later include them, but block the HDMI/onboard (HD Audio) driver from loading on its own. The older Sound Driver plugin is no longer maintained. Remove it if it is installed (**Plugins > Installed Plugins**), then in **Plugins > Install Plugin** paste this URL and click Install:
 
 ```
 https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/htpc-sound-driver.plg
 ```
 
-The plugin builds the HDMI/DisplayPort, onboard and USB audio drivers for your Unraid kernel in a temporary Docker container (about a minute, plus a one-time download of roughly 500 MB that is removed afterwards) and loads them at every boot. Docker must be running when you install it.
+On Unraid 7.4.1 and later the plugin loads Unraid's own drivers at every boot and builds nothing. On older releases it builds the HDMI/DisplayPort, onboard and USB audio drivers for your Unraid kernel in a temporary Docker container (about a minute, plus a one-time download of roughly 500 MB that is removed afterwards) and loads them at every boot; Docker must be running when you install it. To build anyway on newer releases, for the less common codecs Unraid leaves out (Analog, SigmaTel, VIA, Conexant, Cirrus, CA0132), put `ALWAYS_BUILD=yes` in `/boot/config/plugins/htpc-sound-driver/settings.cfg`.
 
-Unraid OS updates need nothing from you: when an update is staged, the drivers for the new kernel are built before you reboot. If you reboot first, they are built once Docker starts, a few minutes after boot. Restart the container afterwards if it started before sound was ready. `htpc-sound-driver status` in the Unraid terminal shows what is loaded.
+Unraid OS updates need nothing from you: when an update is staged, the drivers for the new kernel are built before you reboot, unless that release already includes them. If you reboot first, they are built once Docker starts, a few minutes after boot. Restart the container afterwards if it started before sound was ready. `htpc-sound-driver status` in the Unraid terminal shows what is loaded.
 
 ## Install
 
@@ -147,6 +147,7 @@ All settings are in the container's template (Docker tab > container icon > Edit
 - **Install apps:** use Discover (Flatpak). Use ProtonUp-Qt to add compatibility tools such as GE-Proton. RPM packages are not kept across updates.
 - **Run AppImages:** make the file executable (`chmod +x Some.AppImage`), then open it or run it from Konsole.
 - **Back up:** back up the Appdata folder. It holds settings, saves and installed user apps.
+- **Saved passwords:** apps keep logins in the KDE Wallet, which opens automatically and has no password of its own. Anyone who can read the Appdata folder can read them, so don't share it over the network.
 - **Status:** Docker tab > container icon > **Console**, then run `htpc-status`.
 - **Updates:** a new image is built every week and on every change. Unraid shows "update ready" in the Docker tab.
 

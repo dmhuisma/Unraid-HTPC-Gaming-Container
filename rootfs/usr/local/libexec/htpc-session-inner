@@ -6,6 +6,8 @@ source /run/htpc/runtime.env
 export HOME=/home/htpc
 export USER=htpc
 export LOGNAME=htpc
+SHELL=$(getent passwd htpc | cut -d: -f7)
+export SHELL="${SHELL:-/bin/bash}"
 export PATH="/usr/local/bin:${PATH}"
 export XDG_RUNTIME_DIR="/run/user/${PUID}"
 export XDG_SESSION_TYPE=wayland

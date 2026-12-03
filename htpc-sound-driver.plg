@@ -2,7 +2,7 @@
 
 <!DOCTYPE PLUGIN [
 <!ENTITY name "htpc-sound-driver">
-<!ENTITY version "2026.12.02">
+<!ENTITY version "2026.12.03">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/htpc-sound-driver.plg">
 <!ENTITY plugin "/boot/config/plugins/&name;">
 <!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
@@ -11,6 +11,15 @@
 <PLUGIN name="&name;" author="dmhuisma" version="&version;" pluginURL="&pluginURL;" support="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues" min="6.12.0">
 
 <CHANGES>
+###2026.12.03
+- Use the sound drivers Unraid ships (7.4.1 and later) instead of building
+  them: they are loaded at boot despite Unraid's snd-hda-intel blacklist, and
+  nothing is built for updates that include them. Older releases still build.
+- ALWAYS_BUILD=yes in settings.cfg builds the drivers anyway, for the extra
+  codecs Unraid leaves out
+- Fix the build failing when Unraid's kernel has ACPI_NHLT enabled
+  (Linux 6.18.64 in Unraid 7.4.1)
+
 ###2026.12.02
 - Initial release
 - Builds USB audio and HD Audio (HDMI/DisplayPort and onboard) drivers for the
@@ -21,9 +30,11 @@
 </CHANGES>
 
 <!--
-Stock Unraid kernels include only the ALSA core. This plugin replaces the
-archived Sound Driver plugin without depending on prebuilt packages for each
-Unraid release: the drivers are built locally for whatever kernel is running.
+Unraid kernels before 7.4.1 include only the ALSA core. This plugin replaces
+the archived Sound Driver plugin without depending on prebuilt packages for
+each Unraid release: the drivers are built locally for whatever kernel is
+running. Kernels that ship the drivers get them loaded at boot instead, since
+Unraid blacklists snd-hda-intel.
 -->
 
 <FILE Name="&emhttp;/htpc-sound-driver" Mode="755">
@@ -31,12 +42,16 @@ Unraid release: the drivers are built locally for whatever kernel is running.
 #!/bin/bash
 # HTPC Sound Driver for Unraid.
 #
-# Stock Unraid kernels ship only the ALSA core. This script builds the USB audio
-# and HD Audio (HDMI and onboard) drivers for the running kernel from the
-# kernel.org source and the config and patches Unraid publishes in
+# Older Unraid kernels ship only the ALSA core. For those, this script builds
+# the USB audio and HD Audio (HDMI and onboard) drivers for the running kernel
+# from the kernel.org source and the config and patches Unraid publishes in
 # /usr/src/linux-&lt;version&gt;-Unraid, caches them on the flash drive, and loads
 # them. Builds run in a temporary Docker container; nothing is compiled on the
 # host and no prebuilt kernel package has to exist for a new Unraid release.
+#
+# Newer Unraid kernels (7.4.1 and later) ship these drivers but blacklist
+# snd-hda-intel. For those nothing is built: the stock drivers are loaded by
+# name, which a blacklist does not prevent.
 
 set -uo pipefail
 
@@ -55,8 +70,12 @@ NOTIFY="/usr/local/emhttp/webGui/scripts/notify"
 #   BUILDER_IMAGE=gcc:15        toolchain image (default: gcc:&lt;major of the
 #                               GCC that built the Unraid kernel&gt;)
 #   KEEP_BUILDER_IMAGE=yes      keep the toolchain image after a build
+#   ALWAYS_BUILD=yes            build drivers even when Unraid ships them (adds
+#                               the Analog, SigmaTel, VIA, Conexant, Cirrus and
+#                               CA0132 codecs Unraid may leave out)
 BUILDER_IMAGE=""
 KEEP_BUILDER_IMAGE="no"
+ALWAYS_BUILD="no"
 # shellcheck source=/dev/null
 [ -r "${SETTINGS}" ] &amp;&amp; . "${SETTINGS}"
 
@@ -100,6 +119,29 @@ docker_ready() {
     command -v docker &gt;/dev/null 2&gt;&amp;1 &amp;&amp; timeout 10 docker info &gt;/dev/null 2&gt;&amp;1
 }
 
+# stock_drivers CONFIG [KERNEL_VERSION]
+# True when the Unraid kernel described by CONFIG already provides every
+# required driver, so nothing has to be built. With KERNEL_VERSION the module
+# files must also be present in that kernel's own module tree.
+stock_drivers() {
+    local config="$1" kv="${2:-}" opt mod
+    [ "${ALWAYS_BUILD}" = "yes" ] &amp;&amp; return 1
+    [ -r "${config}" ] || return 1
+    for opt in ${REQUIRED_OPTIONS}; do
+        grep -qE "^CONFIG_${opt}=[my]$" "${config}" || return 1
+    done
+    [ -n "${kv}" ] || return 0
+    for mod in ${LOAD_MODULES}; do
+        [ -n "$(find "/lib/modules/${kv}/kernel/sound" -name "${mod}.ko*" -print -quit 2&gt;/dev/null)" ] || return 1
+    done
+}
+
+running_stock_drivers() {
+    local kv
+    kv="$(running_kernel)"
+    stock_drivers "/usr/src/linux-${kv}/config" "${kv}"
+}
+
 # ---------------------------------------------------------------- building --
 
 # Writes the script that runs inside the toolchain container.
@@ -137,11 +179,14 @@ done
 
 # The drivers must fit the kernel image Unraid already booted, so enabling them
 # may not change anything built into that image. Intel DSP detection selects
-# ACPI_NHLT, which lives in the kernel image and is off in Unraid's kernel;
-# without these selects the drivers use their built-in fallbacks (NHLT only
-# matters for Intel DSP/SOF platforms).
-grep -rlE 'select (ACPI_NHLT|SND_INTEL_NHLT)( |$)' sound \
-    | xargs -r sed -i -E '/select (ACPI_NHLT|SND_INTEL_NHLT)( |$)/d'
+# ACPI_NHLT, which lives in the kernel image. When Unraid's kernel has it off,
+# drop these selects so the drivers use their built-in fallbacks (NHLT only
+# matters for Intel DSP/SOF platforms). When it is on, keep them: ACPI_NHLT has
+# no prompt, so without a select olddefconfig would turn it off.
+if ! grep -q '^CONFIG_ACPI_NHLT=y' /unraid-src/config; then
+    grep -rlE 'select (ACPI_NHLT|SND_INTEL_NHLT)( |$)' sound \
+        | xargs -r sed -i -E '/select (ACPI_NHLT|SND_INTEL_NHLT)( |$)/d'
+fi
 
 cp /unraid-src/config .config
 # shellcheck disable=SC2086
@@ -376,6 +421,11 @@ prebuild_staged() {
         rm -rf "${tmp}"
         return 0
     fi
+    if stock_drivers "${tmp}/config"; then
+        rm -rf "${tmp}"
+        log "Unraid update with kernel ${kv} is staged; it includes the sound drivers, so nothing needs to be built."
+        return 0
+    fi
     log "Unraid update with kernel ${kv} is staged; building its sound drivers before the reboot."
     if build_modules "${kv}" "${tmp}"; then
         notify normal "Sound drivers ready for the Unraid update" \
@@ -387,15 +437,18 @@ prebuild_staged() {
     rm -rf "${tmp}"
 }
 
-# Keeps the cache for the running kernel and the staged one only.
+# Keeps the cache for the running kernel and the staged one only, and only
+# when those kernels do not ship the drivers themselves.
 prune_cache() {
-    local keep_staged="" f tmp
+    local keep_running="" keep_staged="" f tmp
+    running_stock_drivers || keep_running="$(cache_file "$(running_kernel)")"
     tmp="$(mktemp -d /tmp/${NAME}-prune.XXXXXX)" || return 0
     keep_staged="$(staged_kernel_source "${tmp}")"
+    stock_drivers "${tmp}/config" &amp;&amp; keep_staged=""
     rm -rf "${tmp}"
     for f in "${CACHE_DIR}"/*.tar.xz; do
         [ -e "${f}" ] || continue
-        if [ "${f}" != "$(cache_file "$(running_kernel)")" ] &amp;&amp; { [ -z "${keep_staged}" ] || [ "${f}" != "$(cache_file "${keep_staged}")" ]; }; then
+        if [ "${f}" != "${keep_running}" ] &amp;&amp; { [ -z "${keep_staged}" ] || [ "${f}" != "$(cache_file "${keep_staged}")" ]; }; then
             rm -f "${f}" "${f}.sha256"
             log "Removed cached sound drivers $(basename "${f}")."
         fi
@@ -446,10 +499,20 @@ warn_other_sound_plugin() {
     fi
 }
 
-# Install cached drivers and load them, building first if needed and possible.
+# Loads Unraid's own drivers when the kernel ships them. Otherwise installs
+# cached drivers and loads them, building first if needed and possible.
 ensure_loaded() {
     local kv rc
     kv="$(running_kernel)"
+    if running_stock_drivers; then
+        if [ -d "/lib/modules/${kv}/${MOD_SUBDIR}" ]; then
+            rm -rf "/lib/modules/${kv}/${MOD_SUBDIR}"
+            depmod -a "${kv}"
+        fi
+        log "Kernel ${kv} includes the sound drivers; loading Unraid's drivers."
+        load_modules
+        return
+    fi
     install_modules
     rc=$?
     if [ "${rc}" -eq 1 ] &amp;&amp; docker_ready; then
@@ -480,7 +543,7 @@ cmd_install() {
 cmd_docker_started() {
     local kv
     kv="$(running_kernel)"
-    if [ ! -d "/lib/modules/${kv}/${MOD_SUBDIR}" ]; then
+    if ! running_stock_drivers &amp;&amp; [ ! -d "/lib/modules/${kv}/${MOD_SUBDIR}" ]; then
         if with_lock ensure_loaded; then
             notify normal "Sound drivers built" \
                 "Sound drivers for kernel ${kv} were built and loaded. Restart containers that use sound to pick up the devices."
@@ -494,6 +557,7 @@ cmd_status() {
     local kv f
     kv="$(running_kernel)"
     echo "Kernel:          ${kv}"
+    echo "Drivers:         $(running_stock_drivers &amp;&amp; echo "included with Unraid" || echo "built by this plugin")"
     local cached=()
     for f in "${CACHE_DIR}"/*.tar.xz; do [ -e "${f}" ] &amp;&amp; cached+=("$(basename "${f}" .tar.xz)"); done
     echo "Cached drivers:  ${cached[*]:-none}"
@@ -546,10 +610,12 @@ setsid /usr/local/emhttp/plugins/htpc-sound-driver/htpc-sound-driver docker-star
 <INLINE>
 **HTPC Sound Driver**
 
-USB audio and HD Audio (HDMI/DisplayPort and onboard) drivers for Unraid,
-built for the running kernel. Replaces the archived Sound Driver plugin.
+USB audio and HD Audio (HDMI/DisplayPort and onboard) drivers for Unraid.
+Replaces the archived Sound Driver plugin.
 
-The drivers are compiled in a temporary Docker container from the kernel.org
+Unraid 7.4.1 and later ship these drivers, but Unraid blocks the HD Audio
+driver from loading on its own; the plugin loads Unraid's drivers at boot and
+builds nothing. On older releases the drivers are compiled in a temporary Docker container from the kernel.org
 source and the kernel configuration Unraid publishes with every release, then
 cached on the flash drive. Unraid OS updates need no new plugin release: the
 drivers for a staged update are built before the reboot, or after the reboot

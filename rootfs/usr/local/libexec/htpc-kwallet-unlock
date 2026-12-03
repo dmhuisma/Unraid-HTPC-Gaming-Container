@@ -1,0 +1,149 @@
+#!/usr/bin/python3 -I
+"""Create and unlock the KDE wallet without a password prompt.
+
+No login manager runs in the container, so pam_kwallet never hands the
+wallet daemon a key and every app that stores a secret gets a password or
+"create a wallet" dialog. This does what pam_kwallet does instead: derive the
+wallet key from an empty password and start ksecretd with that key on a pipe
+(--pam-login). ksecretd then opens kdewallet, creating it if it is missing.
+
+An empty password is deliberate. HTPC_PASSWORD is already stored in plain
+text in the container settings, every desktop process can read an unlocked
+wallet, and a wallet tied to HTPC_PASSWORD would start prompting again as
+soon as that password changed.
+
+Plasma runs this from /etc/xdg/autostart in its early phase. It never fails
+the session: on any error it logs and leaves KWallet to its own behaviour.
+"""
+
+import configparser
+import hashlib
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+# Must match pam_kwallet and the KWallet backend (PBKDF2-SHA512).
+KEY_SIZE = 56
+SALT_SIZE = 56
+ITERATIONS = 50000
+WALLET = "kdewallet"
+# Written once the wallet in this home is known to use the empty password.
+MARKER = ".htpc-empty-password"
+
+
+def log(message):
+    print(f"[kwallet] {message}", file=sys.stderr, flush=True)
+
+
+def wallet_enabled(config_home):
+    """Honour a user who switched KWallet off in System Settings."""
+    parser = configparser.ConfigParser(strict=False, interpolation=None)
+    try:
+        parser.read(os.path.join(config_home, "kwalletrc"), encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError):
+        return True
+    return parser.get("Wallet", "Enabled", fallback="true").strip().lower() != "false"
+
+
+def retire_old_wallet(wallet_dir):
+    """Move aside a wallet created before auto-unlock, which has an unknown password."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    moved = False
+    for suffix in (".kwl", ".salt"):
+        path = os.path.join(wallet_dir, WALLET + suffix)
+        if os.path.exists(path):
+            os.rename(path, f"{path}.htpc-backup-{stamp}")
+            moved = True
+    if moved:
+        log(f"moved the existing wallet aside as {WALLET}.*.htpc-backup-{stamp}; "
+            "a new wallet without a password replaces it")
+
+
+def read_or_create_salt(wallet_dir):
+    path = os.path.join(wallet_dir, WALLET + ".salt")
+    try:
+        with open(path, "rb") as handle:
+            salt = handle.read()
+        if len(salt) == SALT_SIZE:
+            return salt
+    except FileNotFoundError:
+        pass
+    salt = os.urandom(SALT_SIZE)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(salt)
+    return salt
+
+
+def start_daemon(key):
+    daemon = shutil.which("ksecretd") or shutil.which("kwalletd6")
+    if daemon is None:
+        log("ksecretd is not installed; nothing to unlock")
+        return False
+
+    # --pam-login takes a pipe carrying the key and a listening socket on
+    # which the daemon accepts one connection and reads extra environment
+    # lines. This process's environment is already the session's, so the
+    # connection below sends nothing and just closes.
+    key_read, key_write = os.pipe()
+    os.write(key_write, key)
+    os.close(key_write)
+
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    address = f"\0htpc-kwallet-{os.getpid()}"
+    listener.bind(address)
+    listener.listen(1)
+
+    env = dict(os.environ, PAM_KWALLET5_LOGIN=address.lstrip("\0"))
+    try:
+        subprocess.Popen(
+            [daemon, "--pam-login", str(key_read), str(listener.fileno())],
+            env=env,
+            pass_fds=(key_read, listener.fileno()),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    finally:
+        os.close(key_read)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.connect(address)
+    listener.close()
+    return True
+
+
+def main():
+    home = os.path.expanduser("~")
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share")
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+
+    if not wallet_enabled(config_home):
+        log("KWallet is disabled in kwalletrc; not unlocking")
+        return
+
+    wallet_dir = os.path.join(data_home, "kwalletd")
+    os.makedirs(wallet_dir, mode=0o700, exist_ok=True)
+    marker = os.path.join(wallet_dir, MARKER)
+    if not os.path.exists(marker):
+        retire_old_wallet(wallet_dir)
+
+    salt = read_or_create_salt(wallet_dir)
+    key = hashlib.pbkdf2_hmac("sha512", b"", salt, ITERATIONS, KEY_SIZE)
+    if not start_daemon(key):
+        return
+
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("kdewallet uses an empty password and is unlocked at login "
+                     "by /usr/local/libexec/htpc-kwallet-unlock.\n")
+    log(f"started the wallet daemon with {WALLET} unlocked")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # Never break the session over the wallet.
+        log(f"could not unlock the wallet: {error}")

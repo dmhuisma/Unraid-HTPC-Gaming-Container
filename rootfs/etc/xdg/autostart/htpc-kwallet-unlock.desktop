@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=HTPC wallet unlock
+Comment=Creates and unlocks the KDE wallet so apps never ask for a wallet password
+Exec=/usr/local/libexec/htpc-kwallet-unlock
+NoDisplay=true
+Terminal=false
+OnlyShowIn=KDE;
+X-KDE-StartupNotify=false
+X-KDE-autostart-phase=0
+X-systemd-skip=true
