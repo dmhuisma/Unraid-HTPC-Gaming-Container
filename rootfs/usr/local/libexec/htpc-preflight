@@ -121,7 +121,7 @@ audio_pcm=(/dev/snd/pcmC*)
 if ((${#audio_controls[@]} && ${#audio_pcm[@]})); then
     pass "ALSA control and PCM devices are available"
 else
-    warn "No sound device is available; connect a USB audio device for sound. Startup can continue."
+    warn "No sound device is available; install the HTPC Sound Driver plugin for HDMI or USB audio (README, Host setup step 4). Startup can continue."
 fi
 
 if runuser -u htpc -- test -r "$drm_card" && runuser -u htpc -- test -w "$drm_card"; then

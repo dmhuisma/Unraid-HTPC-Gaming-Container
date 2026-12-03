@@ -2,7 +2,7 @@
 
 <!DOCTYPE PLUGIN [
 <!ENTITY name "nvidia-container-toolkit-override">
-<!ENTITY version "2026.12.01">
+<!ENTITY version "2026.12.02">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/nvidia-container-toolkit-override.plg">
 <!ENTITY plugin "/boot/config/plugins/&name;">
 <!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
@@ -11,6 +11,14 @@
 <PLUGIN name="&name;" author="dmhuisma" version="&version;" pluginURL="&pluginURL;" support="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues" min="6.12.0">
 
 <CHANGES>
+###2026.12.02
+- Use the NVIDIA Driver plugin's own toolkit when it is 1.20.0 or newer
+  (the driver packages for Unraid 7.4.1, kernel 6.18.64, bundle 1.20.2); the 1.20.0
+  fallback is only downloaded for older bundled toolkits and never replaces
+  a newer one
+- The nvidia-legacy Docker runtime is still registered on every Docker start;
+  the NVIDIA Driver plugin does not provide it
+
 ###2026.12.01
 - Publish from GitHub with pluginURL so Unraid can check for updates
 
@@ -35,6 +43,10 @@
 
 set -u
 
+# Oldest toolkit whose legacy runtime injects the 32-bit libraries that
+# HTPC-Gaming needs, and the Unraid build downloaded when the NVIDIA Driver
+# plugin bundles something older.
+MIN_VERSION="1.20.0"
 VERSION="1.20.0"
 PLUGIN_DIR="/boot/config/plugins/nvidia-container-toolkit-override"
 PKG_DIR="${PLUGIN_DIR}/packages"
@@ -236,16 +248,38 @@ register_legacy_runtime() {
     return 1
 }
 
-apply_override() {
+# Prints the installed toolkit (nvidia-ctk) and libnvidia-container versions,
+# or nothing when a component is missing.
+installed_toolkit_version() {
+    nvidia-ctk --version 2&gt;/dev/null | sed -nE 's/.*version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n1
+}
+
+installed_lib_version() {
+    nvidia-container-cli --version 2&gt;/dev/null | sed -nE 's/^cli-version: ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n1
+}
+
+version_at_least() {
+    [ -n "$1" ] &amp;&amp; [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
+}
+
+# True when the toolkit installed by the NVIDIA Driver plugin (or a previous
+# run of this script) already provides everything HTPC-Gaming needs.
+installed_toolkit_sufficient() {
+    local toolkit_version lib_version
+
+    toolkit_version="$(installed_toolkit_version)"
+    lib_version="$(installed_lib_version)"
+
+    version_at_least "${toolkit_version}" "${MIN_VERSION}" \
+        &amp;&amp; version_at_least "${lib_version}" "${MIN_VERSION}" \
+        &amp;&amp; [ -x /usr/bin/nvidia-container-runtime.legacy ]
+}
+
+install_fallback_toolkit() {
     local toolkit_file="nvidia-container-toolkit-v${VERSION}.tar.gz"
     local lib_file="libnvidia-container-v${VERSION}.tar.gz"
     local toolkit_archive
     local lib_archive
-
-    if ! command -v jq &gt;/dev/null 2&gt;&amp;1; then
-        log "ERROR: jq is required but was not found."
-        return 1
-    fi
 
     toolkit_archive="$(download_release_archive "${TOOLKIT_REPO}" "${toolkit_file}")" || return 1
     lib_archive="$(download_release_archive "${LIB_REPO}" "${lib_file}")" || return 1
@@ -263,6 +297,20 @@ apply_override() {
     }
 
     hash -r
+}
+
+apply_override() {
+    if ! command -v jq &gt;/dev/null 2&gt;&amp;1; then
+        log "ERROR: jq is required but was not found."
+        return 1
+    fi
+
+    if installed_toolkit_sufficient; then
+        log "Installed NVIDIA Container Toolkit $(installed_toolkit_version) is ${MIN_VERSION} or newer; keeping it."
+    else
+        log "Installed NVIDIA Container Toolkit is '$(installed_toolkit_version)' (libnvidia-container '$(installed_lib_version)'); installing ${VERSION}."
+        install_fallback_toolkit || return 1
+    fi
 
     register_legacy_runtime || return 1
 
@@ -278,7 +326,7 @@ apply_override() {
         log "nvidia-container-runtime: $(nvidia-container-runtime --version 2&gt;&amp;1 | head -n1)"
     fi
 
-    log "NVIDIA Container Toolkit override ${VERSION} applied successfully."
+    log "NVIDIA Container Toolkit override applied successfully."
 }
 
 apply_override
@@ -308,24 +356,28 @@ fi
 <INLINE>
 **NVIDIA Container Toolkit Override**
 
-Locally overrides the NVIDIA Container Toolkit and libnvidia-container supplied
-by the NVIDIA Driver plugin with Unraid's official 1.20.0 builds.
+Registers nvidia-container-runtime.legacy as the Docker runtime named
+nvidia-legacy, which HTPC-Gaming uses so that NVIDIA's 32-bit libraries are
+injected for Steam. Other containers keep using the normal nvidia runtime. If
+Docker is already running, the runtime list is reloaded without restarting the
+daemon or its containers.
 
-The override is re-applied whenever Docker starts because the NVIDIA Driver
-plugin may restore its bundled toolkit during boot.
+If the NVIDIA Driver plugin bundles a toolkit older than 1.20.0, Unraid's 1.20.0
+build of NVIDIA Container Toolkit and libnvidia-container is installed over it.
+A bundled 1.20.0 or newer toolkit is used as-is and never replaced.
 
-The plugin also registers nvidia-container-runtime.legacy as the Docker runtime
-named nvidia-legacy. If Docker is already running, the runtime list is reloaded
-without restarting the daemon or its containers.
+Both steps are re-applied whenever Docker starts, because Docker's
+configuration and the NVIDIA Driver plugin's files are restored at every boot.
 
-Remove this plugin once the NVIDIA Driver plugin bundles version 1.20.0 or newer.
+Keep this plugin installed while HTPC-Gaming uses --runtime=nvidia-legacy: the
+NVIDIA Driver plugin does not register that runtime.
 </INLINE>
 </FILE>
 
 <FILE Run="/bin/bash">
 <INLINE>
 echo
-echo "Applying NVIDIA Container Toolkit 1.20.0 override..."
+echo "Applying NVIDIA Container Toolkit override..."
 /usr/local/emhttp/plugins/nvidia-container-toolkit-override/apply.sh || {
     echo
     echo "WARNING: NVIDIA Container Toolkit override could not be applied."

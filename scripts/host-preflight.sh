@@ -181,7 +181,7 @@ audio_pcm=(/dev/snd/pcmC*)
 if ((${#audio_controls[@]} && ${#audio_pcm[@]})); then
     pass "ALSA control and PCM nodes are present"
 else
-    warn "No sound device is available; connect a USB audio device for sound. Startup can continue."
+    warn "No sound device is available; install the HTPC Sound Driver plugin for HDMI or USB audio (README, Host setup step 4). Startup can continue."
 fi
 
 if [[ -d /dev/input ]]; then

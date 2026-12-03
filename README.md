@@ -21,7 +21,7 @@ The container was developed for an **Unraid host**. It also runs on other Linux 
 
 - An NVIDIA GPU with a TV or monitor connected and turned on.
 - No VM or other desktop using that GPU's display. Other containers can still use the GPU for transcoding or compute.
-- For sound: a USB audio device (USB sound card, DAC or headset). HDMI audio does not work with Unraid's Sound Driver plugin on the setup this was developed on; HDMI still carries the picture.
+- For sound: the TV's HDMI audio through the same GPU, or a USB audio device (USB sound card, DAC or headset).
 
 ## Host setup
 
@@ -47,7 +47,7 @@ Do this once. The container checks every item at startup and logs a clear `[pref
 
 ### 2. NVIDIA Container Toolkit override plugin
 
-Steam's 32-bit games need NVIDIA's 32-bit libraries injected in the toolkit's legacy mode. This plugin installs NVIDIA Container Toolkit 1.20 and registers the **`nvidia-legacy`** Docker runtime that the template uses. Other containers keep using the normal `nvidia` runtime.
+Steam's 32-bit games need NVIDIA's 32-bit libraries injected in the toolkit's legacy mode. This plugin registers the **`nvidia-legacy`** Docker runtime that the template uses; the NVIDIA Driver plugin does not provide it. Other containers keep using the normal `nvidia` runtime. If the NVIDIA Driver plugin bundles a toolkit older than 1.20, the plugin also installs 1.20; a newer bundled toolkit is left alone.
 
 In **Plugins > Install Plugin**, paste this URL and click Install:
 
@@ -86,7 +86,15 @@ If you have a checkout of this repository on the server, `scripts/setup-controll
 
 ### 4. Sound (optional)
 
-Install the **Sound Driver** plugin ([ich777/unraid-sound-driver](https://github.com/ich777/unraid-sound-driver)), reboot, and connect your USB audio device before starting the container.
+Stock Unraid has no HDMI or USB audio drivers, and the older Sound Driver plugin is no longer maintained. Remove it if it is installed (**Plugins > Installed Plugins**), then in **Plugins > Install Plugin** paste this URL and click Install:
+
+```
+https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/htpc-sound-driver.plg
+```
+
+The plugin builds the HDMI/DisplayPort, onboard and USB audio drivers for your Unraid kernel in a temporary Docker container (about a minute, plus a one-time download of roughly 500 MB that is removed afterwards) and loads them at every boot. Docker must be running when you install it.
+
+Unraid OS updates need nothing from you: when an update is staged, the drivers for the new kernel are built before you reboot. If you reboot first, they are built once Docker starts, a few minutes after boot. Restart the container afterwards if it started before sound was ready. `htpc-sound-driver status` in the Unraid terminal shows what is loaded.
 
 ## Install
 
@@ -150,7 +158,9 @@ Leave the token empty to keep System Bridge off.
 
 ## Audio
 
-Connect your USB audio device before starting, and select it in KDE's audio settings. Adjust volume from the desktop.
+By default the TV's HDMI audio is used: leave **Audio sink** and **Audio PCI device** empty and the selected GPU's HDMI audio device is detected automatically. Adjust volume from the desktop.
+
+To use a USB audio device instead, connect it before starting and select it in KDE's audio settings.
 
 To keep that output selected across restarts, open **Konsole** in the desktop and run:
 
@@ -159,8 +169,6 @@ pactl list short sinks
 ```
 
 Copy the USB output's name (second column, usually starting with `alsa_output.usb-`) into **Audio sink** (advanced view) and apply.
-
-On hosts where HDMI audio works, leave both audio fields empty: the selected GPU's HDMI audio device is detected automatically.
 
 ## Controllers
 
@@ -186,7 +194,7 @@ Check the container log (Docker tab > container icon > Logs). At startup, `[gpu]
 | No picture | Turn on the TV, check the input, and stop any VM or desktop using that GPU's display. |
 | `/dev/nvidia-modeset is missing` | Run `nvidia-modprobe -m` on the host and add it to `/boot/config/go` ([step 3](#3-boot-commands-modeset-device-controllers-and-the-xbox-wireless-adapter)). |
 | `compat32 libraries are missing` / Steam graphics errors | Check the override plugin is installed and Extra Parameters contain `--runtime=nvidia-legacy`. |
-| No sound | Check the USB device, the Sound Driver plugin and KDE's selected output; set **Audio sink**. |
+| No sound | Check that the HTPC Sound Driver plugin is installed (`htpc-sound-driver status` lists the sound cards), the TV volume or USB device, and KDE's selected output. Restart the container if sound drivers were built after it started. |
 | Controller missing | Check the Uinput plugin and boot commands, reconnect the device, and run `xbox-wireless-setup` for the wireless adapter. |
 
 Set **Strict preflight** to `false` only to boot past a failing check while diagnosing.

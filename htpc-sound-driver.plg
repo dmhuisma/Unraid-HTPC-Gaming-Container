@@ -1,0 +1,581 @@
+<?xml version='1.0' standalone='yes'?>
+
+<!DOCTYPE PLUGIN [
+<!ENTITY name "htpc-sound-driver">
+<!ENTITY version "2026.12.02">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/dmhuisma/Unraid-HTPC-Gaming-Container/main/htpc-sound-driver.plg">
+<!ENTITY plugin "/boot/config/plugins/&name;">
+<!ENTITY emhttp "/usr/local/emhttp/plugins/&name;">
+]>
+
+<PLUGIN name="&name;" author="dmhuisma" version="&version;" pluginURL="&pluginURL;" support="https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues" min="6.12.0">
+
+<CHANGES>
+###2026.12.02
+- Initial release
+- Builds USB audio and HD Audio (HDMI/DisplayPort and onboard) drivers for the
+  running Unraid kernel from kernel.org source and Unraid's published kernel
+  config, using a temporary Docker container
+- Caches the drivers on the flash drive and loads them at boot
+- Builds the drivers for a staged Unraid OS update before the reboot
+</CHANGES>
+
+<!--
+Stock Unraid kernels include only the ALSA core. This plugin replaces the
+archived Sound Driver plugin without depending on prebuilt packages for each
+Unraid release: the drivers are built locally for whatever kernel is running.
+-->
+
+<FILE Name="&emhttp;/htpc-sound-driver" Mode="755">
+<INLINE>
+#!/bin/bash
+# HTPC Sound Driver for Unraid.
+#
+# Stock Unraid kernels ship only the ALSA core. This script builds the USB audio
+# and HD Audio (HDMI and onboard) drivers for the running kernel from the
+# kernel.org source and the config and patches Unraid publishes in
+# /usr/src/linux-&lt;version&gt;-Unraid, caches them on the flash drive, and loads
+# them. Builds run in a temporary Docker container; nothing is compiled on the
+# host and no prebuilt kernel package has to exist for a new Unraid release.
+
+set -uo pipefail
+
+NAME="htpc-sound-driver"
+PLUGIN_DIR="/boot/config/plugins/${NAME}"
+CACHE_DIR="${PLUGIN_DIR}/modules"
+SETTINGS="${PLUGIN_DIR}/settings.cfg"
+LOCK_FILE="/var/lock/${NAME}.lock"
+WATCH_PID_FILE="/var/run/${NAME}-watch.pid"
+LOG_TAG="${NAME}"
+MOD_SUBDIR="updates/htpc-sound"
+BUILD_CONTAINER="htpc-sound-build"
+NOTIFY="/usr/local/emhttp/webGui/scripts/notify"
+
+# Optional overrides in settings.cfg:
+#   BUILDER_IMAGE=gcc:15        toolchain image (default: gcc:&lt;major of the
+#                               GCC that built the Unraid kernel&gt;)
+#   KEEP_BUILDER_IMAGE=yes      keep the toolchain image after a build
+BUILDER_IMAGE=""
+KEEP_BUILDER_IMAGE="no"
+# shellcheck source=/dev/null
+[ -r "${SETTINGS}" ] &amp;&amp; . "${SETTINGS}"
+
+# Driver options enabled on top of Unraid's kernel config. Options that do not
+# exist in a given kernel are ignored by Kconfig; REQUIRED_OPTIONS must end up
+# as modules or the build fails.
+KCONFIG_ARGS=(
+    --enable SND_USB --module SND_USB_AUDIO
+    --enable SND_PCI --module SND_HDA_INTEL --module SND_HDA_GENERIC
+    --module SND_HDA_CODEC_HDMI
+    --module SND_HDA_CODEC_REALTEK --module SND_HDA_CODEC_ANALOG
+    --module SND_HDA_CODEC_SIGMATEL --module SND_HDA_CODEC_VIA
+    --module SND_HDA_CODEC_CONEXANT --module SND_HDA_CODEC_CIRRUS
+    --module SND_HDA_CODEC_CA0132
+)
+REQUIRED_OPTIONS="SND_USB_AUDIO SND_HDA_INTEL SND_HDA_CODEC_HDMI"
+# Drivers loaded explicitly so devices present at boot are bound; later
+# hot-plugged devices are matched through the module aliases.
+LOAD_MODULES="snd-usb-audio snd-hda-intel"
+
+log() {
+    echo "[HTPC Sound Driver] $*" &gt;&amp;2
+    logger -t "${LOG_TAG}" -- "$*"
+}
+
+notify() {
+    local importance="$1" subject="$2" description="$3"
+    [ -x "${NOTIFY}" ] &amp;&amp; "${NOTIFY}" -e "HTPC Sound Driver" -s "${subject}" \
+        -d "${description}" -i "${importance}" &gt;/dev/null 2&gt;&amp;1
+    return 0
+}
+
+running_kernel() { uname -r; }
+
+# Bump when the build recipe changes so cached drivers are rebuilt.
+RECIPE=1
+
+cache_file() { echo "${CACHE_DIR}/$1-r${RECIPE}.tar.xz"; }
+
+docker_ready() {
+    command -v docker &gt;/dev/null 2&gt;&amp;1 &amp;&amp; timeout 10 docker info &gt;/dev/null 2&gt;&amp;1
+}
+
+# ---------------------------------------------------------------- building --
+
+# Writes the script that runs inside the toolchain container.
+write_container_script() {
+    cat &gt;"$1" &lt;&lt;'BUILD'
+#!/bin/bash
+set -euo pipefail
+: "${KV:?}"
+export DEBIAN_FRONTEND=noninteractive
+echo "Installing build tools..."
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends bc bison flex libelf-dev \
+    libssl-dev kmod xz-utils patch cpio ca-certificates curl &gt;/dev/null
+
+base="${KV%%-*}"            # 6.18.44
+tarball_version="${base%.0}" # kernel.org names x.y.0 releases linux-x.y
+series="v${base%%.*}.x"
+url="https://cdn.kernel.org/pub/linux/kernel/${series}"
+cd /build
+echo "Downloading Linux ${tarball_version} from kernel.org..."
+curl -fsSL -o "linux-${tarball_version}.tar.xz" "${url}/linux-${tarball_version}.tar.xz"
+curl -fsSL -o sha256sums.asc "${url}/sha256sums.asc"
+expected="$(awk -v f="linux-${tarball_version}.tar.xz" '$2 == f {print $1}' sha256sums.asc)"
+[ -n "${expected}" ] || { echo "ERROR: no checksum published for linux-${tarball_version}.tar.xz"; exit 1; }
+echo "${expected}  linux-${tarball_version}.tar.xz" | sha256sum -c --quiet -
+tar -xJf "linux-${tarball_version}.tar.xz"
+cd "linux-${tarball_version}"
+
+for p in /unraid-src/*.patch; do
+    [ -e "$p" ] || continue
+    if ! patch -p1 -s --forward &lt;"$p" &gt;/dev/null; then
+        echo "WARNING: Unraid patch $(basename "$p") did not apply; continuing"
+    fi
+done
+
+# The drivers must fit the kernel image Unraid already booted, so enabling them
+# may not change anything built into that image. Intel DSP detection selects
+# ACPI_NHLT, which lives in the kernel image and is off in Unraid's kernel;
+# without these selects the drivers use their built-in fallbacks (NHLT only
+# matters for Intel DSP/SOF platforms).
+grep -rlE 'select (ACPI_NHLT|SND_INTEL_NHLT)( |$)' sound \
+    | xargs -r sed -i -E '/select (ACPI_NHLT|SND_INTEL_NHLT)( |$)/d'
+
+cp /unraid-src/config .config
+# shellcheck disable=SC2086
+scripts/config ${KCONFIG_ARGS}
+make -s olddefconfig
+for opt in ${REQUIRED_OPTIONS}; do
+    grep -q "^CONFIG_${opt}=m" .config || { echo "ERROR: CONFIG_${opt} could not be enabled as a module"; exit 1; }
+done
+
+# Everything outside the sound drivers (except values derived from the
+# compiler) must be exactly as Unraid configured it.
+outside_sound() {
+    grep -E '^CONFIG_[A-Z0-9_]+=' "$1" \
+        | grep -vE '^CONFIG_(SND|SOUND|AC97_BUS)[A-Z0-9_]*=' \
+        | grep -vE '^CONFIG_((CC|GCC|LD|AS|LLD|PAHOLE|RUSTC|BINDGEN|CLANG|TOOLCHAIN|OBJTOOL)_[A-Z0-9_]*|[A-Z0-9_]*_HAS_[A-Z0-9_]*)=' \
+        | sort
+}
+if ! changed="$(diff &lt;(outside_sound /unraid-src/config) &lt;(outside_sound .config))"; then
+    echo "ERROR: enabling the sound drivers would change the kernel image configuration:"
+    echo "${changed}" | grep -E '^[&lt;&gt;]'
+    exit 1
+fi
+release="$(make -s kernelrelease)"
+[ "${release}" = "${KV}" ] || { echo "ERROR: source tree is ${release}, expected ${KV}"; exit 1; }
+
+echo "Building sound drivers for ${KV} ($(gcc -dumpfullversion))..."
+make -s -j"$(nproc)" modules_prepare
+# Unraid's kernel has no MODVERSIONS, so symbols resolve by name at load time;
+# without a full vmlinux build there is no Module.symvers for modpost to check
+# against. Unresolved symbols are checked on the host with depmod instead.
+make -s -j"$(nproc)" KBUILD_MODPOST_WARN=1 M=sound modules 2&gt;&amp;1 \
+    | grep -vE 'undefined!$|^WARNING: modpost: suppressed|Module.symvers is missing|may not have dependencies|unresolved symbol errors|KBUILD_MODPOST_WARN=1 to turn|if you want to proceed' || true
+make -s M=sound modules_install INSTALL_MOD_PATH=/build/root \
+    INSTALL_MOD_DIR=updates/htpc-sound INSTALL_MOD_STRIP=1 DEPMOD=/bin/true
+
+usb="$(find /build/root -name 'snd-usb-audio.ko*' | head -n1)"
+[ -n "${usb}" ] || { echo "ERROR: snd-usb-audio was not built"; exit 1; }
+vermagic="$(modinfo -F vermagic "${usb}")"
+case "${vermagic}" in
+    "${KV} "*) ;;
+    *) echo "ERROR: built for '${vermagic}', expected ${KV}"; exit 1 ;;
+esac
+echo "Built $(find /build/root -name '*.ko*' | wc -l) modules, vermagic: ${vermagic}"
+tar -C /build/root -cJf /out/modules.tar.xz lib
+BUILD
+}
+
+# build_modules KERNEL_VERSION SRC_DIR
+# SRC_DIR holds Unraid's config and patches for that kernel.
+build_modules() {
+    local kv="$1" src="$2"
+    local gcc_major image work rc
+
+    if ! docker_ready; then
+        log "ERROR: Docker is not running; cannot build sound drivers for ${kv}."
+        return 1
+    fi
+    if [ ! -r "${src}/config" ]; then
+        log "ERROR: ${src}/config not found; Unraid did not publish a kernel config for ${kv}."
+        return 1
+    fi
+
+    gcc_major="$(sed -nE 's/^CONFIG_GCC_VERSION=([0-9]+)[0-9]{4}$/\1/p' "${src}/config")"
+    image="${BUILDER_IMAGE:-gcc:${gcc_major:-15}}"
+
+    work="$(mktemp -d /tmp/${NAME}.XXXXXX)" || return 1
+    mkdir -p "${work}/out"
+    write_container_script "${work}/build.sh"
+    chmod 0755 "${work}/build.sh"
+
+    log "Building sound drivers for kernel ${kv} with ${image}. This takes a few minutes the first time."
+    docker rm -f "${BUILD_CONTAINER}" &gt;/dev/null 2&gt;&amp;1
+    docker run --rm --name "${BUILD_CONTAINER}" \
+        --label "net.unraid.docker.managed=${NAME}" \
+        -e KV="${kv}" \
+        -e KCONFIG_ARGS="${KCONFIG_ARGS[*]}" \
+        -e REQUIRED_OPTIONS="${REQUIRED_OPTIONS}" \
+        -v "${src}:/unraid-src:ro" \
+        -v "${work}/out:/out" \
+        -v "${work}/build.sh:/build.sh:ro" \
+        --tmpfs /tmp \
+        -w /build \
+        --entrypoint /bin/bash \
+        "${image}" -c 'mkdir -p /build &amp;&amp; cd /build &amp;&amp; /build.sh' 2&gt;&amp;1 \
+        | while IFS= read -r line; do log "${line}"; done
+    rc="${PIPESTATUS[0]}"
+
+    if [ "${KEEP_BUILDER_IMAGE}" != "yes" ]; then
+        docker rmi "${image}" &gt;/dev/null 2&gt;&amp;1 || true
+    fi
+
+    if [ "${rc}" -ne 0 ] || [ ! -s "${work}/out/modules.tar.xz" ]; then
+        rm -rf "${work}"
+        log "ERROR: Building sound drivers for ${kv} failed (exit ${rc})."
+        return 1
+    fi
+
+    mkdir -p "${CACHE_DIR}"
+    mv "${work}/out/modules.tar.xz" "$(cache_file "${kv}").tmp"
+    mv "$(cache_file "${kv}").tmp" "$(cache_file "${kv}")"
+    (cd "${CACHE_DIR}" &amp;&amp; sha256sum "$(basename "$(cache_file "${kv}")")" &gt;"$(cache_file "${kv}").sha256")
+    rm -rf "${work}"
+    log "Sound drivers for ${kv} saved to $(cache_file "${kv}")."
+}
+
+# ------------------------------------------------------ install and load --
+
+# Puts the cached drivers for the running kernel into /lib/modules and checks
+# that every symbol they need is provided by the kernel or by each other.
+# Returns 1 when nothing usable is cached (a build may help) and 2 when the
+# cached drivers do not fit this kernel (rebuilding the same recipe will not).
+install_modules() {
+    local kv archive moddir check
+    kv="$(running_kernel)"
+    archive="$(cache_file "${kv}")"
+    moddir="/lib/modules/${kv}/${MOD_SUBDIR}"
+
+    [ -s "${archive}" ] || return 1
+    if [ -s "${archive}.sha256" ] &amp;&amp; ! (cd "${CACHE_DIR}" &amp;&amp; sha256sum -c --quiet "$(basename "${archive}").sha256" &gt;/dev/null 2&gt;&amp;1); then
+        log "ERROR: Cached drivers for ${kv} are corrupt; they will be rebuilt."
+        rm -f "${archive}" "${archive}.sha256"
+        return 1
+    fi
+
+    rm -rf "${moddir}"
+    tar -xJf "${archive}" -C / || { log "ERROR: Could not extract ${archive}."; return 1; }
+    depmod -a "${kv}"
+
+    if [ -r "/usr/src/linux-${kv}/System.map" ]; then
+        check="$(depmod -n -e -F "/usr/src/linux-${kv}/System.map" "${kv}" 2&gt;&amp;1 &gt;/dev/null | grep -F "/${MOD_SUBDIR}/" || true)"
+        if [ -n "${check}" ]; then
+            log "ERROR: Built drivers need symbols this kernel does not provide:"
+            log "${check}"
+            rm -f "${archive}" "${archive}.sha256"
+            rm -rf "${moddir}"
+            depmod -a "${kv}"
+            return 2
+        fi
+    fi
+    log "Installed sound drivers for ${kv} into ${moddir}."
+}
+
+# True when a loaded module is a different build than the installed file
+# (for example Unraid's stock ALSA core or another sound plugin's driver).
+loaded_module_differs() {
+    local mod="$1" file want have
+    have="$(cat "/sys/module/${mod//-/_}/srcversion" 2&gt;/dev/null)" || return 1
+    file="$(modinfo -n "${mod}" 2&gt;/dev/null)" || return 1
+    want="$(modinfo -F srcversion "${file}" 2&gt;/dev/null)"
+    [ -n "${want}" ] &amp;&amp; [ "${want}" != "${have}" ]
+}
+
+loaded_sound_modules() {
+    awk '$1 ~ /^(snd|soundcore)/ {print $1}' /proc/modules
+}
+
+# Unloads every sound module that is not in use; dependents go first, so
+# repeat until nothing more can be removed.
+unload_sound_modules() {
+    local mod
+    for _ in 1 2 3 4 5; do
+        for mod in $(loaded_sound_modules); do
+            modprobe -r "${mod}" 2&gt;/dev/null
+        done
+        [ -z "$(loaded_sound_modules)" ] &amp;&amp; return 0
+    done
+    return 1
+}
+
+load_modules() {
+    local mod stale=false
+    for mod in $(loaded_sound_modules); do
+        if loaded_module_differs "${mod}"; then
+            stale=true
+            break
+        fi
+    done
+
+    if [ "${stale}" = true ]; then
+        log "Replacing sound modules that were loaded from another build."
+        if ! unload_sound_modules; then
+            log "ERROR: Sound modules are in use ($(loaded_sound_modules | tr '\n' ' ')). Stop the containers or VMs using sound, or reboot."
+            return 1
+        fi
+    fi
+
+    for mod in ${LOAD_MODULES}; do
+        modprobe "${mod}" || log "WARNING: Could not load ${mod}."
+    done
+    udevadm settle --timeout=10 2&gt;/dev/null
+    # HD Audio controllers probe asynchronously; wait until the card list is
+    # stable so the log shows every card.
+    local previous="" current tries=0
+    current="$(cat /proc/asound/cards 2&gt;/dev/null)"
+    while [ "${current}" != "${previous}" ] &amp;&amp; [ "${tries}" -lt 10 ]; do
+        previous="${current}"
+        sleep 1
+        current="$(cat /proc/asound/cards 2&gt;/dev/null)"
+        tries=$((tries + 1))
+    done
+    log "Sound cards: $(sed -n 's/^ *[0-9]* \[.*\]: //p' /proc/asound/cards 2&gt;/dev/null | paste -sd ';' -)"
+}
+
+# ------------------------------------------------------ staged OS updates --
+
+# Prints the kernel version and copies config/patches of the Unraid release
+# staged on the flash drive (after Update OS, before the reboot) into $1.
+staged_kernel_source() {
+    local dest="$1" mnt src kv=""
+    [ -r /boot/bzmodules ] || return 1
+    mnt="$(mktemp -d /tmp/${NAME}-bzmodules.XXXXXX)" || return 1
+    if ! mount -o ro,loop /boot/bzmodules "${mnt}" 2&gt;/dev/null; then
+        rmdir "${mnt}"
+        return 1
+    fi
+    src="$(find "${mnt}/src" -maxdepth 1 -type d -name 'linux-*-Unraid' 2&gt;/dev/null | sort -V | tail -n1)"
+    if [ -n "${src}" ] &amp;&amp; [ -r "${src}/config" ]; then
+        kv="${src##*/linux-}"
+        cp "${src}/config" "${src}"/*.patch "${dest}/" 2&gt;/dev/null
+        [ -r "${src}/System.map" ] &amp;&amp; cp "${src}/System.map" "${dest}/"
+    fi
+    umount "${mnt}"
+    rmdir "${mnt}"
+    [ -n "${kv}" ] &amp;&amp; echo "${kv}"
+}
+
+prebuild_staged() {
+    local tmp kv
+    tmp="$(mktemp -d /tmp/${NAME}-staged.XXXXXX)" || return 1
+    kv="$(staged_kernel_source "${tmp}")"
+    if [ -z "${kv}" ] || [ "${kv}" = "$(running_kernel)" ] || [ -s "$(cache_file "${kv}")" ]; then
+        rm -rf "${tmp}"
+        return 0
+    fi
+    log "Unraid update with kernel ${kv} is staged; building its sound drivers before the reboot."
+    if build_modules "${kv}" "${tmp}"; then
+        notify normal "Sound drivers ready for the Unraid update" \
+            "Sound drivers for kernel ${kv} are built. They load automatically after the reboot."
+    else
+        notify warning "Sound drivers for the Unraid update could not be built" \
+            "They will be built again after the reboot, once Docker starts. Check the syslog for ${LOG_TAG}."
+    fi
+    rm -rf "${tmp}"
+}
+
+# Keeps the cache for the running kernel and the staged one only.
+prune_cache() {
+    local keep_staged="" f tmp
+    tmp="$(mktemp -d /tmp/${NAME}-prune.XXXXXX)" || return 0
+    keep_staged="$(staged_kernel_source "${tmp}")"
+    rm -rf "${tmp}"
+    for f in "${CACHE_DIR}"/*.tar.xz; do
+        [ -e "${f}" ] || continue
+        if [ "${f}" != "$(cache_file "$(running_kernel)")" ] &amp;&amp; { [ -z "${keep_staged}" ] || [ "${f}" != "$(cache_file "${keep_staged}")" ]; }; then
+            rm -f "${f}" "${f}.sha256"
+            log "Removed cached sound drivers $(basename "${f}")."
+        fi
+    done
+}
+
+# Watches the flash drive for an Unraid OS update so the next kernel's drivers
+# are ready before the reboot.
+watch_updates() {
+    local f
+    inotifywait -m -q -e close_write,moved_to --format '%f' /boot 2&gt;/dev/null \
+        | while IFS= read -r f; do
+            [ "${f}" = "bzmodules" ] || continue
+            sleep 60   # let the update finish writing the other files
+            with_lock prebuild_staged
+        done
+}
+
+start_watcher() {
+    stop_watcher
+    command -v inotifywait &gt;/dev/null 2&gt;&amp;1 || return 0
+    setsid "$0" watch &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;
+    echo $! &gt;"${WATCH_PID_FILE}"
+}
+
+stop_watcher() {
+    local pid
+    pid="$(cat "${WATCH_PID_FILE}" 2&gt;/dev/null)"
+    if [ -n "${pid}" ] &amp;&amp; kill -0 "${pid}" 2&gt;/dev/null; then
+        # The watcher runs in its own session; stop the whole group.
+        kill -- "-${pid}" 2&gt;/dev/null || kill "${pid}" 2&gt;/dev/null
+    fi
+    rm -f "${WATCH_PID_FILE}"
+}
+
+# ------------------------------------------------------------- commands --
+
+with_lock() {
+    (
+        flock -w 1800 9 || { log "ERROR: Another ${NAME} task is still running."; exit 1; }
+        "$@"
+    ) 9&gt;"${LOCK_FILE}"
+}
+
+warn_other_sound_plugin() {
+    if [ -e /boot/config/plugins/sound-driver.plg ]; then
+        log "WARNING: The Sound Driver plugin is also installed. Remove it; it is no longer maintained and conflicts with this plugin."
+    fi
+}
+
+# Install cached drivers and load them, building first if needed and possible.
+ensure_loaded() {
+    local kv rc
+    kv="$(running_kernel)"
+    install_modules
+    rc=$?
+    if [ "${rc}" -eq 1 ] &amp;&amp; docker_ready; then
+        build_modules "${kv}" "/usr/src/linux-${kv}" &amp;&amp; install_modules
+        rc=$?
+    fi
+    if [ "${rc}" -eq 0 ]; then
+        load_modules
+        return
+    fi
+    if [ "${rc}" -eq 1 ] &amp;&amp; ! docker_ready; then
+        log "No sound drivers are cached for kernel ${kv}; they will be built when Docker starts."
+        return 1
+    fi
+    notify warning "Sound drivers unavailable" \
+        "Sound drivers for kernel ${kv} could not be built or loaded. Check the syslog for ${LOG_TAG}."
+    return 1
+}
+
+cmd_install() {
+    mkdir -p "${CACHE_DIR}"
+    warn_other_sound_plugin
+    with_lock ensure_loaded
+    start_watcher
+    return 0
+}
+
+cmd_docker_started() {
+    local kv
+    kv="$(running_kernel)"
+    if [ ! -d "/lib/modules/${kv}/${MOD_SUBDIR}" ]; then
+        if with_lock ensure_loaded; then
+            notify normal "Sound drivers built" \
+                "Sound drivers for kernel ${kv} were built and loaded. Restart containers that use sound to pick up the devices."
+        fi
+    fi
+    with_lock prune_cache
+    with_lock prebuild_staged
+}
+
+cmd_status() {
+    local kv f
+    kv="$(running_kernel)"
+    echo "Kernel:          ${kv}"
+    local cached=()
+    for f in "${CACHE_DIR}"/*.tar.xz; do [ -e "${f}" ] &amp;&amp; cached+=("$(basename "${f}" .tar.xz)"); done
+    echo "Cached drivers:  ${cached[*]:-none}"
+    echo "Installed:       $([ -d "/lib/modules/${kv}/${MOD_SUBDIR}" ] &amp;&amp; echo "/lib/modules/${kv}/${MOD_SUBDIR}" || echo no)"
+    echo "snd-usb-audio:   $(modinfo -n snd-usb-audio 2&gt;/dev/null || echo missing)"
+    echo "Update watcher:  $(kill -0 "$(cat "${WATCH_PID_FILE}" 2&gt;/dev/null)" 2&gt;/dev/null &amp;&amp; echo running || echo stopped)"
+    echo "Sound cards:"
+    cat /proc/asound/cards 2&gt;/dev/null || echo "  none"
+}
+
+cmd_remove() {
+    local kv
+    kv="$(running_kernel)"
+    stop_watcher
+    docker rm -f "${BUILD_CONTAINER}" &gt;/dev/null 2&gt;&amp;1
+    unload_sound_modules
+    rm -rf "/lib/modules/${kv}/${MOD_SUBDIR}"
+    depmod -a "${kv}"
+}
+
+case "${1:-}" in
+    install) cmd_install ;;
+    docker-started) cmd_docker_started ;;
+    build)
+        kv="${2:-$(running_kernel)}"
+        with_lock build_modules "${kv}" "${3:-/usr/src/linux-${kv}}"
+        ;;
+    load) with_lock ensure_loaded ;;
+    prebuild-staged) with_lock prebuild_staged ;;
+    watch) watch_updates ;;
+    status) cmd_status ;;
+    remove) cmd_remove ;;
+    *)
+        echo "Usage: $0 {status|load|build [KERNEL [SRC_DIR]]|prebuild-staged}" &gt;&amp;2
+        exit 2
+        ;;
+esac
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/event/docker_started" Mode="755">
+<INLINE>
+#!/bin/bash
+# Runs in the background so building never delays Docker or container start.
+setsid /usr/local/emhttp/plugins/htpc-sound-driver/htpc-sound-driver docker-started &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/README.md">
+<INLINE>
+**HTPC Sound Driver**
+
+USB audio and HD Audio (HDMI/DisplayPort and onboard) drivers for Unraid,
+built for the running kernel. Replaces the archived Sound Driver plugin.
+
+The drivers are compiled in a temporary Docker container from the kernel.org
+source and the kernel configuration Unraid publishes with every release, then
+cached on the flash drive. Unraid OS updates need no new plugin release: the
+drivers for a staged update are built before the reboot, or after the reboot
+once Docker starts.
+
+Run htpc-sound-driver status in the terminal for details.
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash">
+<INLINE>
+ln -sf /usr/local/emhttp/plugins/htpc-sound-driver/htpc-sound-driver /usr/local/sbin/htpc-sound-driver
+echo
+/usr/local/emhttp/plugins/htpc-sound-driver/htpc-sound-driver install 2&gt;&amp;1
+echo
+</INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+/usr/local/emhttp/plugins/htpc-sound-driver/htpc-sound-driver remove 2&gt;&amp;1
+rm -f /usr/local/sbin/htpc-sound-driver
+rm -rf /usr/local/emhttp/plugins/htpc-sound-driver
+rm -rf /boot/config/plugins/htpc-sound-driver
+echo "HTPC Sound Driver removed. Reboot to unload sound drivers that were still in use."
+</INLINE>
+</FILE>
+
+</PLUGIN>
