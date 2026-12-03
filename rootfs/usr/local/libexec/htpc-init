@@ -23,6 +23,19 @@ normalize_bool() {
     esac
 }
 
+# Settings for the services and tools that start after init. Every value is
+# validated here or shell-quoted, so consumers can simply source the file.
+runtime_env=/run/htpc/runtime.env
+write_runtime_env() {
+    local name
+    for name in HTPC_MODE PUID PGID SESSION STEAM_PRELOAD SYSTEM_BRIDGE_ENABLED \
+        PRIMARY_DISPLAY XDG_RUNTIME_DIR \
+        HTPC_GPU_UUID HTPC_GPU_NAME GPU_PCI_ADDRESS HTPC_DRM_CARD AUDIO_PCI_ID; do
+        printf '%s=%q\n' "$name" "${!name:-}"
+    done > "$runtime_env"
+    chmod 0644 "$runtime_env"
+}
+
 PUID=${PUID:-99}
 PGID=${PGID:-100}
 HTPC_PASSWORD=${HTPC_PASSWORD:-}
@@ -31,6 +44,7 @@ SESSION=${SESSION:-bigscreen}
 PRIMARY_DISPLAY=${PRIMARY_DISPLAY:-}
 STEAM_PRELOAD=$(normalize_bool "${STEAM_PRELOAD:-true}") \
     || fatal "STEAM_PRELOAD must be true or false"
+SYSTEM_BRIDGE_ENABLED=false
 system_bridge_token_tmp=
 
 cleanup() {
@@ -40,6 +54,7 @@ trap cleanup EXIT
 
 require_uint PUID "$PUID"
 require_uint PGID "$PGID"
+XDG_RUNTIME_DIR="/run/user/${PUID}"
 
 [[ -n $HTPC_PASSWORD ]] \
     || fatal "HTPC_PASSWORD is empty; set a password for the desktop account in the container settings"
@@ -115,7 +130,7 @@ install -d -m 0755 -o "$PUID" -g "$PGID" \
 if ! mountpoint --quiet /run/user; then
     mount -t tmpfs -o rw,nosuid,nodev,mode=0755,size=64m tmpfs /run/user
 fi
-install -d -m 0700 -o "$PUID" -g "$PGID" "/run/user/${PUID}"
+install -d -m 0700 -o "$PUID" -g "$PGID" "$XDG_RUNTIME_DIR"
 install -d -m 0755 /run/htpc /run/dbus
 if [[ ! -e /run/utmp ]]; then
     install -m 0664 -o root -g utmp /dev/null /run/utmp
@@ -125,26 +140,16 @@ if [[ $HTPC_MODE == recovery ]]; then
     log "HTPC_MODE=recovery: restoring the host console keyboard; the desktop will not start"
     /usr/local/libexec/htpc-console-guard restore \
         || log "WARN: console keyboard restore failed; see the [console-guard] message above"
-    cat > /run/htpc/runtime.env <<EOF
-HTPC_MODE=recovery
-PUID=${PUID}
-PGID=${PGID}
-SESSION=${SESSION}
-STEAM_PRELOAD=${STEAM_PRELOAD}
-SYSTEM_BRIDGE_ENABLED=false
-PRIMARY_DISPLAY=${PRIMARY_DISPLAY}
-XDG_RUNTIME_DIR=/run/user/${PUID}
-EOF
-    chmod 0644 /run/htpc/runtime.env
+    write_runtime_env
     log "recovery mode is idle; use the container Console to troubleshoot, then set HTPC_MODE=normal"
     exit 0
 fi
 
 preflight_strict=$(normalize_bool "${PREFLIGHT_STRICT:-true}") \
     || fatal "PREFLIGHT_STRICT must be true or false"
-HTPC_GPU_UUID=
-HTPC_GPU_NAME=
-GPU_PCI_ADDRESS=
+# Set by htpc-detect-gpu's output; write_runtime_env reads them by name.
+# shellcheck disable=SC2034
+HTPC_GPU_UUID='' HTPC_GPU_NAME='' GPU_PCI_ADDRESS='' HTPC_DRM_CARD=''
 if gpu_env=$(/usr/local/libexec/htpc-detect-gpu); then
     eval "$gpu_env"
 elif [[ $preflight_strict == true ]]; then
@@ -152,7 +157,6 @@ elif [[ $preflight_strict == true ]]; then
 else
     log "WARN: could not select the display GPU; continuing because PREFLIGHT_STRICT=false"
 fi
-export HTPC_GPU_UUID HTPC_GPU_NAME GPU_PCI_ADDRESS AUDIO_PCI_ID
 
 shopt -s nullglob
 device_index=0
@@ -178,9 +182,6 @@ if ! mountpoint --quiet /run/htpc/full-proc; then
 fi
 
 install -d -m 1777 -o root -g root /tmp/.X11-unix /tmp/.ICE-unix
-
-export HOME=/home/htpc
-export XDG_RUNTIME_DIR="/run/user/${PUID}"
 
 dbus-uuidgen --ensure=/etc/machine-id
 
@@ -212,7 +213,6 @@ else
     rm -f "$autostart_file"
 fi
 
-system_bridge_enabled=false
 system_bridge_autostart_file=/home/htpc/.config/autostart/system-bridge.desktop
 if [[ -n ${SYSTEM_BRIDGE_TOKEN:-} ]]; then
     system_bridge_config_dir=/home/htpc/.local/share/system-bridge/v5
@@ -252,28 +252,12 @@ X-KDE-StartupNotify=false
 EOF
     chown "$PUID:$PGID" "$system_bridge_autostart_file"
     chmod 0644 "$system_bridge_autostart_file"
-    system_bridge_enabled=true
+    SYSTEM_BRIDGE_ENABLED=true
 else
     rm -f "$system_bridge_autostart_file"
 fi
 
-{
-    cat <<EOF
-HTPC_MODE=normal
-PUID=${PUID}
-PGID=${PGID}
-SESSION=${SESSION}
-STEAM_PRELOAD=${STEAM_PRELOAD}
-SYSTEM_BRIDGE_ENABLED=${system_bridge_enabled}
-PRIMARY_DISPLAY=${PRIMARY_DISPLAY}
-XDG_RUNTIME_DIR=/run/user/${PUID}
-EOF
-    printf 'HTPC_GPU_UUID=%q\n' "$HTPC_GPU_UUID"
-    printf 'HTPC_GPU_NAME=%q\n' "$HTPC_GPU_NAME"
-    printf 'GPU_PCI_ADDRESS=%q\n' "$GPU_PCI_ADDRESS"
-    printf 'AUDIO_PCI_ID=%q\n' "${AUDIO_PCI_ID:-}"
-} > /run/htpc/runtime.env
-chmod 0644 /run/htpc/runtime.env
+write_runtime_env
 
-log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, system_bridge=${system_bridge_enabled}, primary_display=${PRIMARY_DISPLAY:-auto}, gpu=${HTPC_GPU_UUID:-none}"
-/usr/local/libexec/htpc-preflight
+log "configured htpc as uid=${PUID} gid=${PGID}, session=${SESSION}, steam_preload=${STEAM_PRELOAD}, system_bridge=${SYSTEM_BRIDGE_ENABLED}, primary_display=${PRIMARY_DISPLAY:-auto}, gpu=${HTPC_GPU_UUID:-none}"
+PREFLIGHT_STRICT=$preflight_strict /usr/local/libexec/htpc-preflight

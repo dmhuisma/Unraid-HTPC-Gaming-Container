@@ -82,7 +82,7 @@ The plugin reapplies itself whenever Docker starts.
 
 4. Reboot, or run those three commands once now. If an Xbox Wireless Adapter was already plugged in, also run `modprobe -r mt76x2u` and reconnect the adapter.
 
-If you have a checkout of this repository on the server, `scripts/setup-controller-host.sh` does steps 2 and 3 for you, and `scripts/host-preflight.sh` checks the whole host.
+If you have a checkout of this repository on the server, `scripts/setup-controller-host.sh` does step 2 and the `modprobe` lines of step 3 for you (add `nvidia-modprobe -m` yourself), and `scripts/host-preflight.sh` checks the whole host.
 
 ### 4. Sound (optional)
 
@@ -224,4 +224,4 @@ make validate           # shell, s6, Compose and lint checks
 
 Other commands: `make logs`, `make status`, `make shell`, `make down`. Recovery mode is `HTPC_MODE=recovery` in `.env`.
 
-Images are built by GitHub Actions (`.github/workflows/build.yml`) and published as `ghcr.io/dmhuisma/unraid-htpc-gaming-container` with tags `latest`, `fedora44`, `YYYY.MM.DD` and `sha-<commit>`. The Unraid template is [unraid/htpc-gaming.xml](unraid/htpc-gaming.xml).
+Images are built by GitHub Actions (`.github/workflows/build.yml`) and published as `ghcr.io/dmhuisma/unraid-htpc-gaming-container` with tags `latest`, `fedora45`, `YYYY.MM.DD` and `sha-<commit>`. The Unraid template is [unraid/htpc-gaming.xml](unraid/htpc-gaming.xml).

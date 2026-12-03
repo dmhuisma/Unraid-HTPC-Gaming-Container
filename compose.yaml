@@ -1,7 +1,7 @@
 name: htpc-container
 
-# Runs the prebuilt image from GHCR. On Unraid, prefer the Community
-# Applications template (unraid/htpc-gaming.xml); this file is for other
+# Runs the prebuilt image from GHCR. On Unraid, use the template in
+# unraid/htpc-gaming.xml instead (see README, Install); this file is for other
 # Linux hosts and for development. To build locally instead:
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 

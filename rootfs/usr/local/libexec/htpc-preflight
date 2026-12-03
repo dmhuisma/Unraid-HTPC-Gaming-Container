@@ -1,6 +1,9 @@
 #!/usr/bin/bash
+# Checks the host prerequisites for the desktop. htpc-init runs it at every
+# start; rerun it from the container Console as /usr/local/libexec/htpc-preflight.
 set -euo pipefail
 
+source /run/htpc/runtime.env
 failures=0
 
 pass() {
@@ -71,23 +74,8 @@ else
     fail "NVIDIA Vulkan ICD failed; inspect ${vulkan_log} and verify that the injected user-space driver matches the host kernel driver"
 fi
 
-
-find_sysfs_drm_card() {
-    local major_hex minor_hex major minor dev_file
-    read -r major_hex minor_hex < <(stat -c '%t %T' "$drm_card")
-    major=$((16#$major_hex))
-    minor=$((16#$minor_hex))
-    for dev_file in /sys/class/drm/card[0-9]*/dev; do
-        [[ -r $dev_file ]] || continue
-        if [[ $(< "$dev_file") == "${major}:${minor}" ]]; then
-            basename "$(dirname "$dev_file")"
-            return 0
-        fi
-    done
-    return 1
-}
-
-sysfs_card=$(find_sysfs_drm_card || true)
+# Name of the selected GPU's card in /sys/class/drm, from htpc-detect-gpu.
+sysfs_card=${HTPC_DRM_CARD:-}
 if [[ -n $sysfs_card ]]; then
     mapfile -t connected_outputs < <(
         for status_file in /sys/class/drm/"${sysfs_card}"-*/status; do
@@ -101,19 +89,17 @@ if [[ -n $sysfs_card ]]; then
         fail "no connected display was found on ${sysfs_card}; power on the TV and verify its HDMI cable"
     fi
 else
-    fail "could not match ${drm_card} to a host DRM sysfs device"
+    fail "the selected GPU has no DRM card; see the [gpu] messages above"
 fi
+
 if [[ -z $primary_display ]]; then
     pass "primary display is unset; KWin will select automatically"
-elif [[ ! $primary_display =~ ^[A-Za-z0-9_-]+$ ]]; then
-    fail "PRIMARY_DISPLAY must be empty or a connector name such as HDMI-A-1"
 elif [[ -r /sys/class/drm/${sysfs_card}-${primary_display}/status ]] \
     && [[ $(< "/sys/class/drm/${sysfs_card}-${primary_display}/status") == connected ]]; then
     pass "requested primary display ${primary_display} is connected"
 else
     fail "requested primary display ${primary_display} is not connected on ${sysfs_card:-the selected DRM card}"
 fi
-
 
 shopt -s nullglob
 audio_controls=(/dev/snd/controlC*)
@@ -149,21 +135,12 @@ else
 fi
 
 if ((failures)); then
-    case "${PREFLIGHT_STRICT:-true}" in
-        1|true|TRUE|yes|YES|on|ON)
-            printf '[preflight] FAILED: %d blocking prerequisite(s) are missing\n' "$failures" >&2
-            exit 1
-            ;;
-        0|false|FALSE|no|NO|off|OFF)
-            warn "BYPASSED: ${failures} prerequisite failure(s); continuing because PREFLIGHT_STRICT=false"
-            exit 0
-            ;;
-        *)
-            printf '[preflight] ERROR: PREFLIGHT_STRICT must be true or false; received %q\n' \
-                "$PREFLIGHT_STRICT" >&2
-            exit 2
-            ;;
-    esac
+    if [[ ${PREFLIGHT_STRICT:-true} == false ]]; then
+        warn "BYPASSED: ${failures} prerequisite failure(s); continuing because PREFLIGHT_STRICT=false"
+        exit 0
+    fi
+    printf '[preflight] FAILED: %d blocking prerequisite(s) are missing\n' "$failures" >&2
+    exit 1
 fi
 
 pass "all blocking prerequisites passed"

@@ -16,7 +16,7 @@ concurrency:
 
 env:
   IMAGE_NAME: ghcr.io/dmhuisma/unraid-htpc-gaming-container
-  FEDORA_VERSION: "44"
+  FEDORA_VERSION: "45"
 
 jobs:
   lint:
@@ -27,19 +27,15 @@ jobs:
       - name: Install linters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck libxml2-utils
+          sudo apt-get install -y --no-install-recommends shellcheck libxml2-utils python3
           sudo curl -fsSL -o /usr/local/bin/hadolint \
             https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64
           sudo chmod 0755 /usr/local/bin/hadolint
 
-      - name: Validate scripts, manifests, s6 services and Compose
+      # Scripts (including those inside the .plg plugins), manifests, s6
+      # services, Compose, the Unraid template, Hadolint and unit tests.
+      - name: Validate
         run: ./scripts/validate.sh
-
-      - name: Console guard tests
-        run: python3 -m unittest discover -s tests -v
-
-      - name: Validate Unraid template
-        run: xmllint --noout unraid/htpc-gaming.xml
 
   build:
     needs: lint

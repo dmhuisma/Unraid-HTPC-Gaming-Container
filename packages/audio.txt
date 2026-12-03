@@ -2,6 +2,7 @@
 pipewire
 pipewire-alsa
 pipewire-pulseaudio
+pipewire-utils
 pipewire-libs.i686
 wireplumber
 alsa-utils

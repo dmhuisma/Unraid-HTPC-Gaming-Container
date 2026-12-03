@@ -6,5 +6,3 @@ services:
     image: htpc-gaming:dev
     build:
       context: .
-      args:
-        FEDORA_VERSION: "44"

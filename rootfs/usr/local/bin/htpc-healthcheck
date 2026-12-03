@@ -49,7 +49,6 @@ if [[ -S ${XDG_RUNTIME_DIR}/wayland-0 ]]; then
     fi
 fi
 
-
 if ! nvidia-smi --query-gpu=uuid --format=csv,noheader 2>/dev/null \
     | grep -Fxq "${HTPC_GPU_UUID:-}"; then
     printf 'requested NVIDIA GPU is unavailable\n' >&2

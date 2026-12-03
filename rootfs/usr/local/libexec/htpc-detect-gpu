@@ -129,4 +129,5 @@ log "selected ${gpu_name} ${gpu_uuid} at ${gpu_pci} ($(basename "${cards[0]}"), 
 printf 'HTPC_GPU_UUID=%q\n' "$gpu_uuid"
 printf 'HTPC_GPU_NAME=%q\n' "$gpu_name"
 printf 'GPU_PCI_ADDRESS=%q\n' "$gpu_pci"
+printf 'HTPC_DRM_CARD=%q\n' "$(basename "${cards[0]}")"
 printf 'AUDIO_PCI_ID=%q\n' "$audio_pci"

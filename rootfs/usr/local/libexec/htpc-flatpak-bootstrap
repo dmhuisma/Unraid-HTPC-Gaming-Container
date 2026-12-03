@@ -4,6 +4,7 @@ set -euo pipefail
 source /run/htpc/runtime.env
 state_dir=/home/htpc/.local/state/htpc-container
 marker=${state_dir}/protonup-qt-installed
+app=net.davidotek.pupgui2
 
 install -d -m 0755 -o "$PUID" -g "$PGID" "$state_dir"
 
@@ -13,10 +14,16 @@ fi
 
 run_as_htpc() {
     /command/s6-setuidgid htpc env \
+        -u HTPC_PASSWORD -u SYSTEM_BRIDGE_TOKEN \
         HOME=/home/htpc \
         XDG_DATA_HOME=/home/htpc/.local/share \
         XDG_CONFIG_HOME=/home/htpc/.config \
         "$@"
+}
+
+mark_installed() {
+    touch "$marker"
+    chown "$PUID:$PGID" "$marker"
 }
 
 if ! run_as_htpc flatpak remote-add --user --if-not-exists \
@@ -25,20 +32,15 @@ if ! run_as_htpc flatpak remote-add --user --if-not-exists \
     exit 0
 fi
 
-if run_as_htpc flatpak info --user net.davidotek.pupgui2 >/dev/null 2>&1; then
-    touch "$marker"
-    chown "$PUID:$PGID" "$marker"
+if run_as_htpc flatpak info --user "$app" >/dev/null 2>&1; then
+    mark_installed
     exit 0
 fi
 
 printf '[flatpak] installing ProtonUp-Qt into the persistent user Flatpak installation\n'
-if timeout 900 run_as_htpc flatpak install --user --noninteractive --assumeyes \
-    flathub net.davidotek.pupgui2; then
-    touch "$marker"
-    chown "$PUID:$PGID" "$marker"
+# timeout must wrap flatpak itself: it cannot run a shell function.
+if run_as_htpc timeout 900 flatpak install --user --noninteractive --assumeyes flathub "$app"; then
+    mark_installed
 else
     printf '[flatpak] WARN: ProtonUp-Qt installation failed or timed out; it will be retried next boot\n' >&2
 fi
-
-exit 0
-

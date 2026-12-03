@@ -1,7 +1,8 @@
 #!/usr/bin/bash
 set -uo pipefail
 
-# htpc-init writes the AUDIO_PCI_ID it derived from the selected GPU.
+# htpc-init writes the AUDIO_PCI_ID it derived from the selected GPU;
+# AUDIO_SINK comes from the container environment.
 source /run/htpc/runtime.env 2>/dev/null || true
 audio_pci=${AUDIO_PCI_ID:-}
 audio_override=${AUDIO_SINK:-}
@@ -52,16 +53,22 @@ while true; do
                 last_sink=$sink_name
             fi
         fi
-    elif ((attempt % 6 == 0)); then
-        if [[ -n $audio_override ]]; then
-            printf '[audio] waiting for configured sink %s\n' "$audio_override" >&2
-        else
-            printf '[audio] waiting for an audio output on PCI device %s\n' "$audio_pci" >&2
-        fi
+        attempt=0
+    else
+        # Forget the sink at once so it is selected again when it returns
+        # (for example after the TV is power-cycled); only the message is
+        # rate-limited.
         rm -f /run/htpc/audio-sink
         last_sink=
+        if ((attempt % 6 == 0)); then
+            if [[ -n $audio_override ]]; then
+                printf '[audio] waiting for configured sink %s\n' "$audio_override" >&2
+            else
+                printf '[audio] waiting for an audio output on PCI device %s\n' "$audio_pci" >&2
+            fi
+        fi
+        attempt=$((attempt + 1))
     fi
-    attempt=$((attempt + 1))
     sleep 5
 done
 

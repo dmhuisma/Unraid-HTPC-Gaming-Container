@@ -235,7 +235,7 @@ register_legacy_runtime() {
         fi
     fi
 
-    for attempt in {1..20}; do
+    for _ in {1..20}; do
         if timeout 5 docker info --format '{{json .Runtimes}}' 2&gt;/dev/null \
             | jq -e 'has("nvidia-legacy")' &gt;/dev/null; then
             log "Docker runtime nvidia-legacy is active."

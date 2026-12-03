@@ -5,6 +5,6 @@ set -euo pipefail
 # on logind/systemd services that this image intentionally does not run.
 # Firmware updates also belong to the host, so expose only persistent user
 # Flatpaks through Discover.
-exec /usr/sbin/plasma-discover \
+exec /usr/bin/plasma-discover \
     --backends flatpak-backend \
     "$@"

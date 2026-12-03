@@ -1,5 +1,5 @@
 // The container is an explicitly privileged, single-user desktop appliance.
-// Permit its local user to manage packages without relying on logind's
+// Grant its local user the actions below without relying on logind's
 // active-session classification, which is unavailable by design.
 polkit.addRule(function(action, subject) {
     // Input Remapper starts its reader through pkexec; logind does not mark this session active.
