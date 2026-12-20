@@ -5,13 +5,10 @@ FROM fedora:${FEDORA_VERSION} AS xow-builder
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG XOW_COMMIT=d335d6024f8380f52767a7de67727d9b2f867871
-
+# xow is built from the tip of its default branch.
 RUN dnf -y --setopt=install_weak_deps=False install gcc-c++ git-core libusb1-devel make \
-    && git clone --filter=blob:none --no-checkout https://github.com/medusalix/xow.git /tmp/xow \
-    && git -C /tmp/xow fetch --depth 1 origin "${XOW_COMMIT}" \
-    && git -C /tmp/xow checkout --detach FETCH_HEAD \
-    && make -C /tmp/xow BUILD=RELEASE VERSION="${XOW_COMMIT}" FIRMWARE=/var/lib/xow/xow_dongle.bin \
+    && git clone --depth 1 https://github.com/medusalix/xow.git /tmp/xow \
+    && make -C /tmp/xow BUILD=RELEASE VERSION="$(git -C /tmp/xow rev-parse --short HEAD)" FIRMWARE=/var/lib/xow/xow_dongle.bin \
     && install -D -m 0755 /tmp/xow/xow /out/usr/local/bin/xow \
     && install -D -m 0755 /tmp/xow/firmware.sh /out/usr/local/bin/xow-get-firmware.sh
 
@@ -20,15 +17,6 @@ FROM fedora:${FEDORA_VERSION}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG FEDORA_VERSION=45
-ARG S6_OVERLAY_VERSION=3.2.3.2
-ARG S6_OVERLAY_NOARCH_SHA256=5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12
-ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408
-ARG RPMFUSION_FREE_SHA256=761100efc44f57e16dadec1780582f725028e212593740e955dbc7d5b2de81bb
-ARG RPMFUSION_NONFREE_SHA256=04582bbbb8edf54cc5340d807fb57ae44fea2e8c513b1928a9637b518817328e
-ARG GAME_DEVICES_UDEV_COMMIT=aaaf684043b33a330630335a3782b02ecf87a52e
-ARG SYSTEM_BRIDGE_VERSION=5.6.6
-ARG SYSTEM_BRIDGE_RPM_SHA256=d92bdd35bc95621ebcf10b597ab092e3684c8a4f3cc867f452bdc858ddac8f8d
-
 ARG IMAGE_VERSION=dev
 
 LABEL org.opencontainers.image.title="HTPC-Gaming" \
@@ -41,20 +29,34 @@ LABEL org.opencontainers.image.title="HTPC-Gaming" \
 COPY packages/ /tmp/package-manifests/
 COPY --from=xow-builder /out/ /
 
+# Nothing third-party is pinned to a version or checksum; every build takes the
+# latest release, so the weekly CI rebuild keeps the image current.
+#
+# RPM Fusion: its release RPMs carry the keys that verify every later RPM
+# Fusion package, so they are checked against RPM Fusion's signing keys from
+# Fedora's own (Fedora-signed) distribution-gpg-keys package. The output is
+# matched because rpmkeys also exits 0 for an unsigned package.
+#
+# System Bridge, s6-overlay, game-devices-udev and xow are not in Fedora's
+# repos, so their latest GitHub/Codeberg release or default branch is used.
+#
 # install_manifest FILE [DNF_ARGS...] installs the packages listed in FILE.
 # The input-remapper sed makes its reader-service pipes /tmp/input-remapper-<user>/
 # instead of embedding the home directory path; the grep fails the build if
 # upstream changes that line.
 RUN dnf -y upgrade --refresh \
-    && dnf -y install ca-certificates curl tar xz rpm git \
-    && curl --fail --location --retry 3 \
-        --output /tmp/rpmfusion-free.rpm \
-        "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm" \
-    && curl --fail --location --retry 3 \
-        --output /tmp/rpmfusion-nonfree.rpm \
-        "https://download1.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm" \
-    && echo "${RPMFUSION_FREE_SHA256}  /tmp/rpmfusion-free.rpm" | sha256sum --check --strict \
-    && echo "${RPMFUSION_NONFREE_SHA256}  /tmp/rpmfusion-nonfree.rpm" | sha256sum --check --strict \
+    && dnf -y install ca-certificates curl tar xz rpm git distribution-gpg-keys \
+    && for repo in free nonfree; do \
+         rpmkeys --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-${repo}-fedora-${FEDORA_VERSION}" \
+         || exit 1; \
+         curl --fail --location --retry 3 \
+             --output "/tmp/rpmfusion-${repo}.rpm" \
+             "https://download1.rpmfusion.org/${repo}/fedora/rpmfusion-${repo}-release-${FEDORA_VERSION}.noarch.rpm" \
+         || exit 1; \
+         checksig=$(rpmkeys --checksig "/tmp/rpmfusion-${repo}.rpm" 2>&1); \
+         echo "$checksig"; \
+         [[ $checksig == *'signatures OK'* ]] || exit 1; \
+       done \
     && dnf -y install /tmp/rpmfusion-free.rpm /tmp/rpmfusion-nonfree.rpm \
     && rm -f /tmp/rpmfusion-*.rpm \
     && install_manifest() { \
@@ -69,26 +71,25 @@ RUN dnf -y upgrade --refresh \
     && grep -Fq 'input-remapper-{UserUtils.user}' /usr/lib/python*/site-packages/inputremapper/gui/reader_service.py \
     && install_manifest /tmp/package-manifests/audio.txt \
     && install_manifest /tmp/package-manifests/media.txt --allowerasing \
-    && curl --fail --location --retry 3 \
-        --output /tmp/system-bridge.rpm \
-        "https://github.com/timmo001/system-bridge/releases/download/${SYSTEM_BRIDGE_VERSION}/system-bridge-${SYSTEM_BRIDGE_VERSION}-1.x86_64.rpm" \
-    && echo "${SYSTEM_BRIDGE_RPM_SHA256}  /tmp/system-bridge.rpm" | sha256sum --check --strict \
+    && system_bridge_url=$(curl --fail --location --retry 3 --silent --show-error \
+         https://api.github.com/repos/timmo001/system-bridge/releases/latest \
+         | jq -r '[.assets[].browser_download_url | select(endswith(".x86_64.rpm"))][0] // empty') \
+    && [[ -n $system_bridge_url ]] \
+    && curl --fail --location --retry 3 --output /tmp/system-bridge.rpm "$system_bridge_url" \
     && dnf -y --setopt=install_weak_deps=False install /tmp/system-bridge.rpm \
     && rm -f /tmp/system-bridge.rpm \
     && flatpak repair --system \
     && rm -f /usr/share/dbus-1/system-services/org.freedesktop.fwupd.service \
-    && git clone --filter=blob:none --no-checkout https://codeberg.org/fabiscafe/game-devices-udev.git /tmp/game-devices-udev \
-    && git -C /tmp/game-devices-udev fetch --depth 1 origin "${GAME_DEVICES_UDEV_COMMIT}" \
-    && git -C /tmp/game-devices-udev checkout --detach FETCH_HEAD \
+    && git clone --depth 1 https://codeberg.org/fabiscafe/game-devices-udev.git /tmp/game-devices-udev \
     && install -m 0644 /tmp/game-devices-udev/src/*.rules /usr/lib/udev/rules.d/ \
-    && curl --fail --location --retry 3 \
-        --output /tmp/s6-overlay-noarch.tar.xz \
-        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz" \
-    && curl --fail --location --retry 3 \
-        --output /tmp/s6-overlay-x86_64.tar.xz \
-        "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-x86_64.tar.xz" \
-    && echo "${S6_OVERLAY_NOARCH_SHA256}  /tmp/s6-overlay-noarch.tar.xz" | sha256sum --check --strict \
-    && echo "${S6_OVERLAY_X86_64_SHA256}  /tmp/s6-overlay-x86_64.tar.xz" | sha256sum --check --strict \
+    && for asset in s6-overlay-noarch.tar.xz s6-overlay-x86_64.tar.xz; do \
+         for file in "$asset" "$asset.sha256"; do \
+           curl --fail --location --retry 3 --output "/tmp/$file" \
+             "https://github.com/just-containers/s6-overlay/releases/latest/download/$file" \
+           || exit 1; \
+         done; \
+         echo "$(cut -d ' ' -f 1 "/tmp/$asset.sha256")  /tmp/$asset" | sha256sum --check --strict || exit 1; \
+       done \
     && tar -C / -Jxpf /tmp/s6-overlay-noarch.tar.xz \
     && tar -C / -Jxpf /tmp/s6-overlay-x86_64.tar.xz \
     && groupadd --gid 1000 htpc \
@@ -98,7 +99,7 @@ RUN dnf -y upgrade --refresh \
     && printf '[General]\nsystemdBoot=false\n' > /etc/xdg/startkderc \
     && rm -f /etc/machine-id \
     && dnf clean all \
-    && rm -rf /var/cache/dnf /tmp/package-manifests /tmp/game-devices-udev /tmp/s6-overlay-*.tar.xz
+    && rm -rf /var/cache/dnf /tmp/package-manifests /tmp/game-devices-udev /tmp/s6-overlay-*.tar.xz*
 
 COPY rootfs/ /
 

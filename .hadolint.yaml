@@ -1,7 +1,7 @@
 ignored:
-  # Fedora packages track the release's updates; the weekly CI rebuild picks
-  # them up. Downloads that matter (s6, RPM Fusion, System Bridge) are pinned
-  # and checksum-verified instead.
+  # Nothing is version-pinned: Fedora packages and third-party downloads track
+  # their latest releases, and the weekly CI rebuild picks them up. RPM Fusion
+  # is signature-checked against Fedora's distribution-gpg-keys instead.
   - DL3041
   # The xow builder stage is discarded, so its dnf cache never ships.
   - DL3040
