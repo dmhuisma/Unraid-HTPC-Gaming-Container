@@ -10,4 +10,5 @@ alsa-lib.i686
 pulseaudio-utils
 pulseaudio-libs.i686
 rtkit
+playerctl
 
