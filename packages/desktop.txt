@@ -42,6 +42,7 @@ filelight
 kinfocenter
 kde-connect
 firefox
+chromium
 haruna
 mpv
 
