@@ -10,7 +10,7 @@
   <Support>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container/issues</Support>
   <Project>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container</Project>
   <ReadMe>https://github.com/dmhuisma/Unraid-HTPC-Gaming-Container#readme</ReadMe>
-  <Overview>Turn the TV connected to your Unraid server's NVIDIA GPU into a living-room gaming and media PC. The container drives the GPU's HDMI output directly with KDE Plasma Bigscreen (a TV-friendly home screen) or the full KDE Plasma desktop, and includes Steam with Big Picture and Proton, Lutris, Wine, Gamescope, MangoHud, Firefox, Haruna/MPV, Flatpak apps through Discover, wired and Xbox Wireless Adapter controllers, and an optional Home Assistant System Bridge.
+  <Overview>Turn the TV connected to your Unraid server's NVIDIA GPU into a living-room gaming and media PC. The container drives the GPU's HDMI output directly with KDE Plasma Bigscreen (a TV-friendly home screen) or the full KDE Plasma desktop, and includes Steam with Big Picture and Proton, Lutris, Wine, Gamescope, MangoHud, Firefox, Chromium, Haruna/MPV, Flatpak apps through Discover, wired and Xbox Wireless Adapter controllers, and an optional Home Assistant System Bridge.
 
 This is an AI-assisted project; use it at your own risk.
 

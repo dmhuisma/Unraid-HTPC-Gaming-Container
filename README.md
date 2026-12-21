@@ -11,7 +11,7 @@ The container was developed for an **Unraid host**. It also runs on other Linux 
 
 - **Gaming:** Steam with Big Picture, Lutris, Wine, and tools for running Windows games with Proton.
 - **Gaming tools:** Gamescope, GameMode, MangoHud, Winetricks, Protontricks, and ProtonUp-Qt.
-- **Media and desktop:** Firefox, Haruna/MPV, multimedia codecs, and KDE apps for files, documents, and screenshots.
+- **Media and desktop:** Firefox, Chromium, Haruna/MPV, multimedia codecs, and KDE apps for files, documents, and screenshots.
 - **Apps:** Discover, Flathub, and FUSE 2/3 support for installing more software and running AppImages.
 - **Home Assistant:** optional System Bridge desktop app for monitoring and controlling the container.
 - **Controllers:** wired USB controllers and Xbox Wireless Adapter support, including hot-plugging.
